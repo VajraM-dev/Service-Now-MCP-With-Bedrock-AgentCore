@@ -1,0 +1,9 @@
+.env
+.token
+.venv/
+requirements.txt
+.bedrock_agentcore.yaml
+.bedrock_agentcore/
+__pycache__/
+.agentcore-bin/
+site/

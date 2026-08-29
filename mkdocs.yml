@@ -1,0 +1,48 @@
+site_name: MCP Server with Downstream Auth
+site_description: Building an MCP server that forwards the caller's credential to a downstream API, deployed on AWS Bedrock AgentCore. ServiceNow as the worked example.
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: {icon: material/weather-night, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: {icon: material/weather-sunny, name: Light mode}
+
+nav:
+  - Overview: index.md
+  - The pattern:
+      - Downstream credential passthrough: downstream-auth.md
+      - Choosing inbound auth: inbound-auth.md
+      - Building an MCP server: building.md
+      - Deployment: deployment.md
+  - This implementation:
+      - Getting started: getting-started.md
+      - Authentication: authentication.md
+      - Troubleshooting: troubleshooting.md
+  - Worked example - ServiceNow:
+      - Instance setup: servicenow-setup.md
+      - Tool reference: tools.md
+  - Background:
+      - Decisions: decisions.md
+      - Build log: build-log.md
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.tabbed: {alternate_style: true}
+  - tables
+  - toc: {permalink: true}
