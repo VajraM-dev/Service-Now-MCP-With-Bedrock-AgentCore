@@ -21,7 +21,7 @@ build toolchain — the server is a plain HTTP process. Docker is optional.
 | `login.py` | browser `authorization_code` login; prints `export SERVICENOW_TOKEN=…` |
 | `get_token.sh` | password-grant fallback for minting a token; often blocked by MFA |
 | `test_client.py` | end-to-end smoke test over streamable HTTP |
-| `test_server.py` | offline self-check — token extraction, path-traversal rejection |
+| `test_server.py` | offline self-check — token extraction, path-traversal rejection, instance-URL normalisation |
 | `Dockerfile` | `uv`-based image; installs from the lockfile, runs `server.py` on port 8000 |
 | `pyproject.toml` | two runtime deps (`fastmcp`, `httpx`); `mkdocs-material` in the `docs` group |
 | `mkdocs.yml` | this site — Material theme, nav, admonition/superfences extensions |
