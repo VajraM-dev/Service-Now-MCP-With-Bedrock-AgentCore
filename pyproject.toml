@@ -8,7 +8,5 @@ dependencies = [
     "httpx>=0.27",
 ]
 
-# Client-side only (SigV4 signing for test_client.py); kept out of the deployed bundle.
 [dependency-groups]
-dev = ["mcp-proxy-for-aws>=1.6.4"]
 docs = ["mkdocs-material>=9.5"]

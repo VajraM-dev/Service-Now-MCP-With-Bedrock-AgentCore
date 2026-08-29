@@ -1,7 +1,7 @@
 # Troubleshooting
 
-Every failure actually hit while building and deploying this server, with the diagnosis and the
-fix. Symptoms are quoted verbatim so they are searchable.
+Every failure actually hit while building and running this server, with the diagnosis and the fix.
+Symptoms are quoted verbatim so they are searchable.
 
 ## ServiceNow
 
@@ -99,81 +99,31 @@ Journal fields read back as `""` on a normal record GET. They live in `sys_journ
 That table is ACL-restricted for many non-admin users. The call is wrapped so a denial degrades to
 `"journal": "unavailable: ..."` rather than failing the whole read.
 
-## Deployment
-
-### `Direct Code Deploy deployment unavailable (zip utility not found)`
-
-```
-❌ Error: Direct Code Deploy deployment unavailable (zip utility not found)
-```
-
-The starter toolkit gates `direct_code_deploy` behind `shutil.which("zip")`, but does all packaging
-with Python's `zipfile` module — **the binary is never actually invoked**. The check is vestigial.
-Git Bash on Windows ships no `zip`, so the gate fires on a machine that is perfectly capable of
-deploying.
-
-`deploy.sh` writes a shim onto `PATH` when `zip` is absent.
-
-!!! warning "It must be a `.bat`"
-    The first attempt used an extensionless shell script and the error persisted. `shutil.which` on
-    Windows resolves through `PATHEXT`, so an extensionless file is invisible to it. `zip.bat` is
-    found; `zip` is not.
-
-### `UnicodeEncodeError: 'charmap' codec can't encode '\U0001f680'`
-
-The `agentcore` CLI prints emoji. Under Git Bash the console encoding is cp1252 and Python raises.
-Both scripts export `PYTHONIOENCODING=utf-8`.
-
-### Deprecation banner from the starter toolkit
-
-The toolkit prints a notice recommending the npm `@aws/agentcore` CLI. It still works, and needs no
-npm or `cdk bootstrap`. Both scripts set `AGENTCORE_SUPPRESS_RECOMMENDATION=1`.
-
-### `ValidationException` on the request header allowlist
-
-AgentCore restricts which header names may be allowlisted. `Authorization` may only be allowlisted
-when the runtime has a JWT authorizer — which a SigV4 runtime does not — and plain custom names are
-not reliably accepted. The toolkit performs **no client-side validation**, so an invalid name passes
-straight through to `CreateAgentRuntime` and fails there.
-
-Use the `X-Amzn-Bedrock-AgentCore-Runtime-Custom-*` prefix, which is always permitted.
-
-### Runtime name rejected
-
-AgentCore runtime names must match `[a-zA-Z][a-zA-Z0-9_]{0,47}` — underscores allowed, **hyphens
-not**. Hence `servicenow_incidents`, not `servicenow-incidents`.
-
-### Teardown aborts silently, leaving files behind
-
-Fixed, but worth understanding. The log-group cleanup is a pipeline ending in `grep .`, which exits
-`1` when there are no log groups. Under `set -euo pipefail` that aborted the whole script before the
-cleanup lines ran — so a second teardown appeared to do nothing. The `|| true` has to be on the
-**pipeline**, not inside the loop body.
-
 ## MCP client
 
-### `Mcp-Session-Id` and cold starts
+### 404 when connecting to `http://localhost:8000`
 
-AgentCore generates a session id and injects it into the request. The server must not reject one it
-did not issue — `stateless_http=True` handles this. AgentCore also uses that id for microVM
-stickiness, so a client that drops it gets a cold start on every request.
+The MCP endpoint is `/mcp`, not the root. `mcp.run(..., path="/mcp")` mounts it there, and nothing
+is served at `/`. Point clients and curl at `http://localhost:8000/mcp`; `MCP_URL` in
+`test_client.py` already defaults to the full path.
 
-### Session close behaviour
+### `Missing token. Send Authorization: Bearer <servicenow-oauth-token>.`
 
-MCP clients send a `DELETE` to the session endpoint when closing. Every AWS AgentCore sample passes
-`terminate_on_close=False` to suppress it, and this project follows suit.
+The `Authorization` header was absent or blank. `_token()` raises before any network call, so this
+is a tool error (HTTP 200, `"isError": true`), not a `401`.
 
-!!! note "Unverified"
-    No AWS documentation states *why*. The convention is universal in their samples, but the claim
-    that AgentCore rejects the DELETE is inference, not a cited fact — it was not tested here.
-
-### `-32005 RetryableConflictException`
-
-Arrives as **HTTP 200** with a JSON-RPC error body, so MCP clients will not auto-retry it. Inspect
-the body and back off if you hit it.
+Two causes worth separating: the client genuinely sent no header, or a proxy in front of the server
+stripped it. If you are certain you sent one, check the hop in between — many gateways consume
+`Authorization` for their own inbound auth. See [Authentication](authentication.md).
 
 ### Errors arrive as SSE, not JSON
 
 Responses come back as `event: message` / `data: {...}` frames when `Accept` includes
 `text/event-stream`. A tool failure is a normal 200 response with `"isError": true` in the result —
-not an HTTP error status.
+not an HTTP error status. `jq` on the raw body returns nothing; strip the `data: ` prefix first.
+
+## Deployment
+
+Nothing here — this branch is a plain HTTP server with no cloud coupling. AgentCore Runtime
+deployment issues (the zip shim, `PYTHONIOENCODING`, the header allowlist `ValidationException`,
+runtime name constraints, teardown) are documented on the `bedrock-agentcore` branch.

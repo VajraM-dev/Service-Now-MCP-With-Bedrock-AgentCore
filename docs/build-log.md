@@ -100,6 +100,10 @@ missing token blocked.
 and writing to the other would have silently corrupted values. Unified behind a shared `_OUT`
 parameter set. Static review missed it; running it did not.
 
+!!! note "Sections 8–10 describe work that now lives on the `bedrock-agentcore` branch"
+    The deployment was real and verified. It was moved off `master` in section 11, for the reasons
+    recorded there.
+
 ## 8. Deployment
 
 First attempt failed on `zip utility not found`. The toolkit gates `direct_code_deploy` behind
@@ -130,6 +134,51 @@ traversal blocked: True
 all accounted for, and that CodeBuild cleanup is correctly skipped for `direct_code_deploy`. This
 also confirmed the deleted S3 block was genuinely redundant.
 
+## 11. The single-token experiment, and the pivot
+
+The deployed server worked, but only for clients that could SigV4-sign their requests. That is a
+short list — Python with an AWS SDK, and Strands. Claude Code, MCP Inspector, Azure AI Foundry, and
+the OpenAI Agents SDK all send static headers and cannot sign. Each would have needed a signing
+proxy in front.
+
+The tempting fix was to collapse both credentials into one: have AgentCore validate the *ServiceNow*
+token directly via a JWT authorizer, so a single `Authorization: Bearer` would satisfy the inbound
+layer and be forwarded downstream. ServiceNow's OAuth record has a `Token Format` field with a JWT
+option, so this looked plausible.
+
+Most of it checked out:
+
+| Check | Result |
+|---|---|
+| ServiceNow issues RS256 JWTs | ✅ after flipping Token Format |
+| ServiceNow publishes a JWKS at `/oauth_jwks.do` | ✅ verified, public, unauthenticated |
+| Token signature validates against that JWKS | ✅ verified locally with PyJWT |
+| `iss` / `aud` match the authorizer config | ✅ exact |
+| ServiceNow publishes OIDC discovery | ❌ probed 15 paths, none exist |
+
+AgentCore requires a `discoveryUrl` and rejects a bare JWKS URL, so the gap was a single pointer
+file. A static discovery document was published to S3 behind CloudFront, declaring ServiceNow as
+`issuer` and pointing `jwks_uri` at its JWKS.
+
+Every request came back `403 OAuth authorization failed: Invalid inbound token`. Three variants
+were tried — a minimal document, a document with every standard field, and finally the JWKS itself
+mirrored onto the same CloudFront host to rule out reachability. All three failed identically.
+
+That isolates the cause: **AgentCore enforces the OIDC Discovery rule that a document's `issuer`
+must match the origin it was served from.** A third-party-hosted discovery document for someone
+else's issuer is rejected, exactly as the specification requires. The design was not
+misconfigured — it was impossible.
+
+The remaining options were an identity provider (Cognito) for the inbound layer, or dropping the
+managed runtime. The runtime was what created the problem: it claimed the `Authorization` header,
+which forced the second credential, which forced the signing requirement, which excluded most
+clients.
+
+So `master` became a plain HTTP MCP server that takes `Authorization: Bearer <token>` and forwards
+it. Every MCP client can talk to it, the auth layer is six lines, and the runtime dependencies
+dropped to two. The AgentCore deployment moved to `bedrock-agentcore` intact, and the failed
+experiment to `jwt-inbound-auth`.
+
 ## What generalizes
 
 - **A reviewer who is not the author finds things the author cannot.** Both the header-precedence
@@ -142,3 +191,9 @@ also confirmed the deleted S3 block was genuinely redundant.
   irrelevant — the binary is never used.
 - **ServiceNow's errors point at the wrong thing.** `access_denied` means MFA; `mandatory field
   Resolution code` means an invalid close code; a 200 can mean the write was silently discarded.
+- **Isolate before concluding.** The JWT experiment failed three times; mirroring the JWKS onto the
+  same host was what turned "it doesn't work" into "the issuer/origin binding is enforced." One
+  more test converted a guess into a fact.
+- **The platform was the complexity.** Every awkward decision — the custom header, the precedence
+  ordering, the signing requirement, the client exclusion list — traced back to the managed runtime
+  claiming one HTTP header. Removing it deleted the whole chain.

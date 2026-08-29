@@ -18,23 +18,8 @@ def test_token_extraction():
     fake_headers(authorization="bearer abc123")  # case-insensitive scheme
     assert server._token() == "abc123"
 
-    fake_headers(**{"x-amzn-bedrock-agentcore-runtime-custom-servicenow-token": "raw-token"})
+    fake_headers(authorization="raw-token")  # scheme is optional
     assert server._token() == "raw-token"
-
-    fake_headers(**{"x-amzn-bedrock-agentcore-runtime-custom-servicenow-token": "Bearer xyz"})
-    assert server._token() == "xyz"
-
-    # On AgentCore, Authorization holds the SigV4 signature -- never treat it as a token.
-    fake_headers(authorization="AWS4-HMAC-SHA256 Credential=AKIA/x, Signature=deadbeef",
-                 **{"x-amzn-bedrock-agentcore-runtime-custom-servicenow-token": "real"})
-    assert server._token() == "real"
-
-    fake_headers(authorization="AWS4-HMAC-SHA256 Credential=AKIA/x, Signature=deadbeef")
-    try:
-        server._token()
-        raise AssertionError("SigV4 signature must not be accepted as a token")
-    except ValueError:
-        pass
 
     fake_headers()
     try:

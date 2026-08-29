@@ -1,105 +1,64 @@
 # Authentication
 
-Two independent layers, and they answer different questions. Keep them separate in your head —
-most of the confusion in this design comes from collapsing them.
+The server holds no credentials. The caller's ServiceNow OAuth token arrives in `Authorization:
+Bearer …` and is forwarded verbatim to the Table API. That is the whole model.
 
-| Layer | Question it answers | Mechanism |
-| --- | --- | --- |
-| AgentCore inbound | *Who may call the MCP server?* | AWS IAM SigV4 |
-| ServiceNow | *What may that caller do once inside?* | Caller-supplied bearer token, forwarded verbatim |
+## Credential passthrough
 
-Passing layer 1 gets you a connection and nothing else. Every tool call still has to survive the
-ACLs of whatever ServiceNow user the token belongs to.
-
-## Layer 1 — AgentCore inbound
-
-The runtime uses **IAM SigV4**. Callers sign their requests with AWS credentials against service
-name `bedrock-agentcore`; AgentCore verifies the signature and the caller's IAM policy before the
-request reaches the container.
-
-Chosen over the JWT authorizer because JWT means standing up Cognito or another OIDC provider —
-a whole identity system to answer a question IAM already answers for anyone who can invoke the
-runtime.
-
-!!! note
-    A runtime is configured with **either** SigV4 **or** a JWT authorizer. Never both. This choice
-    is what forces the header design below.
-
-## Layer 2 — ServiceNow
-
-Pure credential passthrough. `_token()` reads the bearer token off the incoming request headers
-and `_call()` puts it straight onto the outbound ServiceNow request:
+`_token()` reads the bearer token off the incoming request; `_call()` puts it straight onto the
+outbound ServiceNow request:
 
 ```python
 headers={"Authorization": f"Bearer {_token()}", "Accept": "application/json"}
 ```
 
-The server never stores, caches, refreshes, or mints credentials. There is no OAuth client in the
-container, no client secret, no token store, no refresh loop. It knows one thing about ServiceNow:
+Nothing is stored, cached, refreshed, or minted. There is no OAuth client in the server, no client
+secret, no token store, no refresh loop. It knows one thing about ServiceNow:
 `SERVICENOW_INSTANCE_URL`.
 
 Consequences worth stating plainly:
 
-- Every call runs as the token's owner. Authorization is ServiceNow's ACLs, not ours — we have no
-  permission model to get wrong.
-- Token lifetime is the caller's problem. An expired token produces a `401` from ServiceNow,
+- **Every call runs as the token's owner.** Authorization is ServiceNow's ACLs, not ours — we have
+  no permission model to get wrong.
+- **Token lifetime is the caller's problem.** An expired token produces a `401` from ServiceNow,
   surfaced as `ServiceNow 401: ...`. The server will not renew it.
-- Two callers with different tokens get different results from the same tool. That is correct.
+- **Two callers with different tokens get different results from the same tool.** That is correct.
 
-## The header collision
-
-This is the subtlest part of the design, and the reason for the long header name.
-
-On a deployed runtime, the `Authorization` header is already spoken for — it carries the SigV4
-signature (`AWS4-HMAC-SHA256 Credential=...`). It cannot also carry the ServiceNow token.
-
-The obvious fix — send the token in a custom header — runs into AgentCore's forwarding rules:
-
-- AgentCore forwards a custom header to the container only if it is listed in
-  `requestHeaderConfiguration.requestHeaderAllowlist`.
-- `Authorization` may be allowlisted **only** when the runtime has a JWT authorizer. A SigV4
-  runtime cannot allowlist it, by design — it owns that header.
-- Headers prefixed `X-Amzn-Bedrock-AgentCore-Runtime-Custom-*` are the one form guaranteed to be
-  forwarded through.
-
-So the token travels as:
-
-```
-X-Amzn-Bedrock-AgentCore-Runtime-Custom-ServiceNow-Token: Bearer <token>
-```
-
-allowlisted at `agentcore configure` time. Locally there is no SigV4 in play, so plain
-`Authorization: Bearer <token>` works and is what you will actually type.
-
-### Precedence in `_token()`
+## `_token()`
 
 ```python
-raw = (h.get("x-amzn-bedrock-agentcore-runtime-custom-servicenow-token")
-       or h.get("authorization", ""))
-if raw.startswith("AWS4-"):
-    raw = ""  # SigV4 signature, not a ServiceNow token
-token = raw[7:] if raw.lower().startswith("bearer ") else raw
+def _token() -> str:
+    # FastMCP drops Authorization by default; `include` puts it back.
+    raw = get_http_headers(include={"authorization"}).get("authorization", "")
+    token = raw[7:] if raw.lower().startswith("bearer ") else raw
+    if not token:
+        raise ValueError("Missing token. Send Authorization: Bearer <servicenow-oauth-token>.")
+    return token
 ```
 
-1. **Custom header first.** The order is load-bearing. On a deployed runtime `Authorization` is
-   *always* populated — with the SigV4 signature. Check it first and the server would read that
-   signature as the ServiceNow token, forward it to ServiceNow, and every call would `401`, in a
-   way that looks like a token problem rather than a precedence bug.
-2. **`Authorization` second.** The local path, where nothing else is competing for the header.
-3. **`AWS4-` guard.** Belt and braces: if a SigV4 signature does reach the fallback, it is
-   discarded rather than forwarded. The caller then gets the explicit "Missing token" error
-   instead of a confusing `401` from ServiceNow.
+Three things are load-bearing:
 
-The `Bearer ` prefix is optional in either header — stripped if present, taken as-is if not.
+1. **`include={"authorization"}`.** FastMCP's `get_http_headers()` excludes `Authorization` from its
+   result by default, on the assumption that it belongs to the framework's own auth. Without
+   `include`, the lookup silently returns `""` and every call fails with "Missing token".
 
-!!! note "Why `include={\"authorization\"}`"
-    FastMCP's `get_http_headers()` strips `Authorization` by default; `include` puts it back. The
-    custom header is not filtered and needs no mention there.
+    !!! warning "`include` is a de-exclusion list, not a whitelist"
+        Naming `authorization` does **not** restrict the result to that one header — it removes it
+        from the default exclusion set. Every other header still comes through. Do not read
+        `include={"authorization"}` as "only this header", and do not assume adding a name there
+        filters anything out.
+
+2. **The `Bearer ` prefix is optional.** Stripped case-insensitively if present, taken as-is if not,
+   so a caller that sends a bare token still works.
+
+3. **A missing token raises before any network call**, with the exact string
+   `Missing token. Send Authorization: Bearer <servicenow-oauth-token>.` — an explicit, greppable
+   error instead of an anonymous request that comes back as a confusing ServiceNow `401`.
 
 ## Token acquisition
 
 Both helpers are **local developer tools**. Neither is part of the server, neither ships in the
-container, and the server never performs an OAuth flow of any kind.
+image, and the server never performs an OAuth flow of any kind.
 
 ### `login.py` — authorization_code (preferred)
 
@@ -129,21 +88,51 @@ are prompted, never stored.
 It fails on most modern PDIs — see
 [why the password grant often fails](servicenow-setup.md#why-the-password-grant-often-fails-on-a-modern-pdi).
 
+## No inbound auth
+
+**The server implements no authentication of its own.** It does not check who is calling. Any
+request that reaches the port gets a session and can invoke tools; an invalid or absent token
+simply fails downstream at ServiceNow.
+
+What that buys you:
+
+- No second identity system to run, and no permission model of ours to get wrong. The only
+  authorization boundary is ServiceNow's, and it is enforced on every single call.
+- No request can reach data without a token ServiceNow accepts. There is nothing to leak by
+  connecting.
+
+What it does **not** buy you:
+
+- **A publicly exposed instance is an open proxy.** Anyone can point it at your instance with their
+  own stolen or otherwise-obtained token — the server will happily forward it. It also becomes a
+  DoS surface: unauthenticated callers can force outbound requests to your instance and burn its
+  rate limits, even though none of them can read a record.
+
+So: run it behind a private network, a VPN, or a gateway that authenticates callers. That is a
+deployment decision, deliberately left outside the server. The general treatment — including what
+happens when an inbound layer wants `Authorization` for itself — is in
+[Downstream credential passthrough](downstream-auth.md).
+
+!!! note "Worked example of the header collision"
+    The `bedrock-agentcore` git branch deploys this server behind an inbound layer (AWS IAM SigV4)
+    that occupies the `Authorization` header, forcing the downstream ServiceNow token onto a
+    dedicated custom header. That branch carries its own deployment and inbound-auth docs.
+
 ## Security properties
 
-- **No credentials at rest.** The container holds no ServiceNow client ID, secret, username, or
-  token. Compromising the container yields no standing access to ServiceNow.
+- **No credentials at rest.** The server holds no ServiceNow client ID, secret, username, or token.
+  Compromising it yields no standing access to ServiceNow.
 - **Blast radius bounded by the ServiceNow user's ACLs.** The server adds no privilege of its own.
   Give the integration user `itil` + `snc_platform_rest_api_access` and nothing more, and that is
   the exact ceiling of what any caller can do through it.
-- **The token only ever travels in a header** — never in a URL or query string. It cannot leak
-  into ServiceNow's request logs, browser history, or a `Referer`, and it does not appear in the
+- **The token only ever travels in a header** — never in a URL or query string. It cannot leak into
+  ServiceNow's request logs, browser history, or a `Referer`, and it does not appear in the
   `ValueError` messages the tools raise on failure.
-- **Path inputs are validated at the boundary.** `_sys_id()` accepts only `INC\d+` or a 32-char
-  hex sys_id, because that value lands in a URL path — anything looser lets a caller walk out of
-  the incident table.
+- **Path inputs are validated at the boundary.** `_sys_id()` accepts only `INC\d+` or a 32-char hex
+  sys_id, because that value lands in a URL path — anything looser lets a caller walk out of the
+  incident table.
 
 !!! warning "Never log request headers"
-    A bearer credential in a custom header is forwarded verbatim to the container. Any middleware,
-    debug handler, or traceback that dumps headers writes a live ServiceNow token to your logs.
-    Log header *names* if you must; never values.
+    A live bearer credential is in every inbound request. Any middleware, debug handler, or
+    traceback that dumps headers writes a working ServiceNow token to your logs. Log header *names*
+    if you must; never values.

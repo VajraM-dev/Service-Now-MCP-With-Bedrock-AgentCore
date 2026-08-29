@@ -1,9 +1,8 @@
 # Tool reference
 
 Six tools, all thin wrappers over the ServiceNow Table API on `incident`. Every call forwards the
-caller's bearer token straight to ServiceNow (`Authorization: Bearer <token>` locally, or
-`X-Amzn-Bedrock-AgentCore-Runtime-Custom-ServiceNow-Token` on AgentCore), so the tools can do exactly
-what that user's roles and ACLs allow — nothing more.
+caller's `Authorization: Bearer <token>` straight to ServiceNow, so the tools can do exactly what
+that user's roles and ACLs allow — nothing more.
 
 Any ServiceNow response with status >= 400 is raised as an error of the form
 `ServiceNow <status>: <first 500 chars of body>`.

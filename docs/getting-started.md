@@ -6,12 +6,12 @@ From a clean checkout to a running server, a minted token, and a green self-chec
 
 | Requirement | Why |
 | --- | --- |
-| Python 3.11+ | `requires-python = ">=3.11"`; the deployed runtime is `PYTHON_3_11` |
-| [uv](https://docs.astral.sh/uv/) | the only packaging tool used here — `uv sync`, `uv run`, `uv export` |
-| AWS CLI, configured credentials | only for [deployment](deployment.md) and teardown, not for local runs |
+| Python 3.11+ | `requires-python = ">=3.11"` |
+| [uv](https://docs.astral.sh/uv/) | the only packaging tool used here — `uv sync`, `uv run` |
 | A ServiceNow instance with an OAuth app | see [ServiceNow setup](servicenow-setup.md) |
 
-A Personal Developer Instance is enough. You do **not** need Docker, ECR, or an ARM64 builder.
+A Personal Developer Instance is enough. There is no cloud account, no CLI to configure, and no
+build toolchain — the server is a plain HTTP process. Docker is optional.
 
 ## Repo layout
 
@@ -20,11 +20,10 @@ A Personal Developer Instance is enough. You do **not** need Docker, ECR, or an 
 | `server.py` | the entire MCP server — six tools, token passthrough, `mcp.run(...)` entrypoint |
 | `login.py` | browser `authorization_code` login; prints `export SERVICENOW_TOKEN=…` |
 | `get_token.sh` | password-grant fallback for minting a token; often blocked by MFA |
-| `deploy.sh` | configure + deploy to AgentCore Runtime as `direct_code_deploy` |
-| `teardown.sh` | `agentcore destroy` plus the CloudWatch log groups destroy leaves behind |
-| `test_client.py` | end-to-end smoke test against localhost or a deployed runtime |
-| `test_server.py` | offline self-check — token precedence, SigV4 guard, path-traversal rejection |
-| `pyproject.toml` | two runtime deps (`fastmcp`, `httpx`); the SigV4 client lives in the `dev` group |
+| `test_client.py` | end-to-end smoke test over streamable HTTP |
+| `test_server.py` | offline self-check — token extraction, path-traversal rejection |
+| `Dockerfile` | `uv`-based image; installs from the lockfile, runs `server.py` on port 8000 |
+| `pyproject.toml` | two runtime deps (`fastmcp`, `httpx`); `mkdocs-material` in the `docs` group |
 | `mkdocs.yml` | this site — Material theme, nav, admonition/superfences extensions |
 
 ## 1. Install
@@ -53,11 +52,10 @@ uv run --env-file .env server.py
 Listens on `0.0.0.0:8000`, MCP at `/mcp`. Override the port with `PORT`.
 
 !!! note "Why `--env-file` instead of loading dotenv in the server"
-    `server.py` reads `os.environ` and nothing else — no `python-dotenv`, no file discovery. In
-    production AgentCore injects `SERVICENOW_INSTANCE_URL` as a real environment variable
-    (`agentcore deploy --env`), so a dotenv loader would be dead weight in the container and a
-    second, divergent config path to reason about. `uv run --env-file` does the same job locally,
-    outside the process.
+    `server.py` reads `os.environ` and nothing else — no `python-dotenv`, no file discovery. In a
+    container the value arrives as a real environment variable (`docker run -e`), so a dotenv
+    loader would be dead weight in the image and a second, divergent config path to reason about.
+    `uv run --env-file` does the same job locally, outside the process.
 
 ## 4. Mint a token
 
@@ -74,13 +72,13 @@ Full walkthrough, including the two failure modes that look like role problems b
 ## 5. Smoke test
 
 ```bash
-MCP_URL=http://localhost:8000/mcp uv run test_client.py
+SERVICENOW_TOKEN=... uv run test_client.py
 ```
 
-`test_client.py` reads `SERVICENOW_TOKEN` from the environment — step 4 exported it. With `MCP_URL`
-set it uses a plain streamable-HTTP transport and sends `Authorization: Bearer $SERVICENOW_TOKEN`;
-without it, it signs SigV4 against a deployed runtime instead. It lists the tools, then calls
-`list_incidents` with `limit=3` and pretty-prints the result.
+Step 4 already exported `SERVICENOW_TOKEN`, so `uv run test_client.py` on its own is enough.
+`MCP_URL` defaults to `http://localhost:8000/mcp` — set it only to point at a remote server. The
+client opens a streamable-HTTP session sending `Authorization: Bearer $SERVICENOW_TOKEN`, lists the
+tools, then calls `list_incidents` with `limit=3` and pretty-prints the result.
 
 ## Talking to it with curl
 
@@ -114,6 +112,18 @@ rejected before it reaches a tool.
     Tool errors also arrive as `200 OK` with `"isError": true` — the HTTP status describes the
     transport, not the tool.
 
+## Running in a container
+
+```bash
+docker build -t servicenow-mcp .
+docker run -p 8000:8000 -e SERVICENOW_INSTANCE_URL=https://devXXXXXX.service-now.com servicenow-mcp
+```
+
+The image installs from `uv.lock` with `uv sync --frozen --no-dev`, copies `server.py`, and runs
+`uv run --no-dev server.py`. Only `SERVICENOW_INSTANCE_URL` is needed — no ServiceNow credentials
+go into the image or its environment, because the server has none. Everything above (curl,
+`test_client.py`) works unchanged against `http://localhost:8000/mcp`.
+
 ## Offline self-check
 
 ```bash
@@ -121,29 +131,29 @@ uv run test_server.py
 ```
 
 No network, no ServiceNow instance, no credentials — it stubs `get_http_headers` and `_call`, and
-prints `ok`. It covers the three things in `server.py` that are easy to break silently:
+prints `ok`. It covers the things in `server.py` that are easy to break silently:
 
 | Check | What it pins down |
 | --- | --- |
-| Token extraction precedence | `X-Amzn-…-Custom-ServiceNow-Token` wins over `Authorization`; the `Bearer ` scheme is stripped case-insensitively; a missing token raises rather than calling ServiceNow anonymously |
-| SigV4 guard | an `AWS4-HMAC-SHA256` value in `Authorization` is never mistaken for a ServiceNow token — on a deployed runtime that header always holds the AWS signature |
+| Token extraction | `_token()` reads `Authorization`; the `Bearer ` scheme is stripped case-insensitively; a bare token is taken as-is; a missing token raises rather than calling ServiceNow anonymously |
 | Path-traversal rejection | `_sys_id` accepts only `INC\d+` or a 32-char hex sys_id; `../sys_user` and friends are refused *before* any lookup, because that value lands in a URL path |
+| Instance URL normalisation | a trailing slash on `SERVICENOW_INSTANCE_URL` never produces a double-slashed Table API URL |
 
 Run it after touching `_token` or `_sys_id`.
 
 ## Docs
 
 ```bash
-uv run --group docs mkdocs serve
+uv run --group docs mkdocs serve -a 127.0.0.1:8001
 ```
 
-Serves the site at `http://127.0.0.1:8000` — stop the MCP server first, or pass `-a 127.0.0.1:8001`.
-Requires a `docs` dependency group in `pyproject.toml` carrying `mkdocs-material`. It never reaches
-the deployed bundle: `uv export` emits only the default groups, and `--no-dev` drops `dev` on top of
-that.
+Port 8001 because 8000 is the MCP server. Requires the `docs` dependency group in
+`pyproject.toml`, which carries `mkdocs-material`; `--no-dev` in the Dockerfile keeps it out of the
+image.
 
 ## Next
 
-- [Authentication](authentication.md) — why the token travels on a custom header once deployed
-- [Deployment](deployment.md) — AgentCore Runtime, the zip shim, teardown
+- [Authentication](authentication.md) — how the caller's token is forwarded, and what the server
+  deliberately does not authenticate
+- [Downstream credential passthrough](downstream-auth.md) — the general pattern
 - [Tool reference](tools.md) — parameters and response shapes

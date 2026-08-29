@@ -1,5 +1,5 @@
 site_name: MCP Server with Downstream Auth
-site_description: Building an MCP server that forwards the caller's credential to a downstream API, deployed on AWS Bedrock AgentCore. ServiceNow as the worked example.
+site_description: Building an MCP server that forwards the caller's bearer token to a downstream API. ServiceNow as the worked example.
 theme:
   name: material
   features:
@@ -19,9 +19,7 @@ nav:
   - Overview: index.md
   - The pattern:
       - Downstream credential passthrough: downstream-auth.md
-      - Choosing inbound auth: inbound-auth.md
       - Building an MCP server: building.md
-      - Deployment: deployment.md
   - This implementation:
       - Getting started: getting-started.md
       - Authentication: authentication.md

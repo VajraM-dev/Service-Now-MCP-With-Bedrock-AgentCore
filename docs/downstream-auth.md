@@ -57,8 +57,8 @@ stores nothing.
 - **Cost: token lifetime moves to the caller.** ServiceNow OAuth tokens are 30 minutes on a default
   PDI. Your server will not refresh them; it will return a `401` and the caller must deal with it.
 - **Cost: caller complexity.** Every client must acquire, hold, and renew a downstream credential
-  and attach it to each call — plus your inbound credential, separately. That is genuinely more work
-  for whoever integrates with you, and you should say so in your README.
+  and attach it to each call. That is genuinely more work for whoever integrates with you, and you
+  should say so in your README.
 - **When it is right:** when the downstream system already has per-user authorization you want to
   inherit. ServiceNow ACLs, Jira project permissions, GitHub repo scopes, Salesforce sharing rules,
   Workday security groups — these took someone years to get right. Inherit them.
@@ -70,117 +70,134 @@ stores nothing.
 
 ## The two-layer model
 
-Every deployed MCP server using passthrough has **two independent authentication layers**, and
-almost every confusing bug in this design comes from conflating them.
+Two questions exist for any deployed MCP server, and almost every confusing bug in this design comes
+from conflating them.
 
 | | Inbound | Downstream |
 | --- | --- | --- |
 | Question | May you call this MCP server at all? | What may you do once you are in? |
-| Enforced by | The platform: IAM SigV4, a JWT authorizer, mTLS, an API gateway, a VPC | The downstream API's own authorization |
-| Credential | AWS SigV4 signature, OIDC bearer, client cert | The user's downstream token |
-| Failure looks like | `403` before your code runs; nothing in your logs | Your tool raises, or the API returns `401`/`403` |
-| Who fixes it | Your platform/IAM owner | The user, or their downstream admin |
-| In this project | AgentCore IAM SigV4 | ServiceNow OAuth token in a header |
+| Enforced by | Whatever sits in front: a gateway, mTLS, a JWT authorizer, a VPC, a firewall | The downstream API's own authorization |
+| Credential | Whatever that layer wants | The user's downstream token |
+| Failure looks like | `401`/`403` before your code runs; nothing in your logs | Your tool raises, or the API returns `401`/`403` |
+| Who fixes it | Whoever owns the front door | The user, or their downstream admin |
+| In this project | **nothing — deliberately unauthenticated** | ServiceNow OAuth token in `Authorization` |
 
-Passing layer one gets you a TCP connection and nothing else. Every tool call still has to survive
-the downstream ACLs of whatever user the forwarded token belongs to.
+This server implements only the second layer. There is no inbound check anywhere in `server.py`: it
+accepts any TCP connection that reaches it and delegates the entire authorization decision to
+ServiceNow's ACLs.
 
-Debug them separately, in order. A `403` that never reaches your container is not a token problem
-however much it looks like one — and if you cannot tell which layer failed from the error, that is
-the first thing to fix.
+**When that is legitimate.** The downstream credential *is* the authorization. A caller with no
+token gets a `ValueError` before any HTTP call goes out; a caller with a garbage token gets a
+ServiceNow `401`; a caller with a real token gets exactly the records that user could have fetched
+from the Table API directly. The server grants nothing it did not receive, so there is no authority
+here to steal. An inbound layer would be re-implementing a decision ServiceNow already makes better.
 
-## The header collision
+**When it is not enough.** Authorization is not the only reason to guard a door.
 
-This is the crux, and the part that will cost you an afternoon if nobody warns you.
+- An open endpoint is a **free proxy**: anyone can bounce traffic off your infrastructure at your
+  instance, from your IP, with your rate limits.
+- It is a **DoS surface**. Every unauthenticated request still costs you a process, a socket, and
+  usually a downstream round trip — `_sys_id()` resolves an INC number by calling ServiceNow *before*
+  anything is authorized. A flood of failing calls is still a flood.
+- Without **TLS** the credential is on the wire in plaintext, which converts "the caller holds their
+  own token" from a feature into a liability.
 
-**Whatever your inbound auth is, it probably wants the `Authorization` header.**
+So: no inbound *authorization*, but you still want a network boundary (VPC, private ingress, an IP
+allowlist), rate limiting in front, and HTTPS terminated before the process. Those are deployment
+concerns, not code — see [Deploying it](building.md#deploying-it).
 
-- AWS SigV4 puts the signature there (`AWS4-HMAC-SHA256 Credential=...`).
-- A JWT authorizer expects the bearer token there.
-- An API gateway may validate, rewrite, or strip it before your code sees anything.
-- mTLS is the happy exception — it lives in the TLS handshake and leaves the header alone.
+Debug the two layers separately, in order. A `403` that never reaches your process is not a token
+problem however much it looks like one — and if you cannot tell which layer failed from the error,
+that is the first thing to fix.
 
-So the downstream credential usually **cannot** travel in `Authorization` on a deployed server —
-even though that is the obvious place for it, and the place where it works perfectly on your laptop.
-The trap is precisely that: it works locally, and breaks on deploy in a way that reads like a
-credential problem rather than a plumbing one.
+## `Authorization` is available here
 
-Four rules follow.
+The downstream credential travels in the obvious place:
 
-### 1. Pick a dedicated header, and check it first
-
-Give the downstream credential a header of its own and check it **before** `Authorization` in your
-precedence order. The order is load-bearing, not stylistic: on a deployed runtime `Authorization` is
-*always* populated with the inbound credential. Check it first and you will forward an AWS signature
-to ServiceNow and get a `401` that looks like a bad token.
-
-### 2. Fall back to `Authorization` for local development
-
-Locally there is no inbound auth in play, so `Authorization: Bearer <token>` is free and is what you
-will actually type in `curl`. Supporting both keeps **one code path** for both environments — no
-`if DEPLOYED:` branch, which is the branch that only ever gets exercised in production.
-
-### 3. Explicitly reject the inbound credential
-
-If the inbound scheme has a recognizable shape, check for it and discard it. SigV4 always begins
-`AWS4-`:
-
-```python
-if raw.startswith("AWS4-"):
-    raw = ""  # SigV4 signature, not a ServiceNow token
+```
+Authorization: Bearer <servicenow-oauth-token>
 ```
 
-Generalize: a JWT is three base64url segments separated by dots; an inbound bearer from your own
-issuer has a known `iss`. You are not doing security here — the platform already validated it — you
-are converting a *confusing* failure (downstream `401`, wrong-looking) into a *clear* one ("missing
-token", right-looking). That is worth three lines.
-
-### 4. Find your platform's header allowlist
-
-!!! warning "Your platform strips unknown headers by default"
-    Managed runtimes forward a conservative header set and drop the rest silently. Your custom
-    header arrives as `None` and there is no log line explaining why. **Find the allowlist mechanism
-    before you write the tool.**
-
-    On Bedrock AgentCore it is `requestHeaderConfiguration.requestHeaderAllowlist`, and the name
-    must be `Authorization` (JWT-authorizer runtimes only) or carry the
-    `X-Amzn-Bedrock-AgentCore-Runtime-Custom-*` prefix — hence this project's long header name.
-
-    Other platforms have equivalents you must go and read: API Gateway HTTP API request parameter
-    mappings, ALB and CloudFront header forwarding policies, Cloud Run and Cloud Functions ingress
-    rules, an nginx or Envoy filter that drops unknown headers, a service mesh sidecar. Assume
-    stripping until you have proof otherwise.
-
-### The function
+That works because nothing else is competing for the header. No inbound scheme, no gateway, no
+signature — the one credential in the request is the one going downstream. Which makes `_token()`
+six lines:
 
 ```python
 def _token() -> str:
-    h = get_http_headers(include={"authorization"})
-    # Deployed, the token rides the custom header (Authorization holds the SigV4 signature).
-    # Locally, plain Authorization: Bearer works.
-    raw = (h.get("x-amzn-bedrock-agentcore-runtime-custom-servicenow-token")
-           or h.get("authorization", ""))
-    if raw.startswith("AWS4-"):
-        raw = ""  # SigV4 signature, not a ServiceNow token
+    # FastMCP drops Authorization by default; `include` puts it back.
+    raw = get_http_headers(include={"authorization"}).get("authorization", "")
     token = raw[7:] if raw.lower().startswith("bearer ") else raw
     if not token:
-        raise ValueError("Missing token. Send Authorization: Bearer <token>, or "
-                         "X-Amzn-Bedrock-AgentCore-Runtime-Custom-ServiceNow-Token on AgentCore.")
+        raise ValueError("Missing token. Send Authorization: Bearer <servicenow-oauth-token>.")
     return token
 ```
 
-Line by line, because each one is answering something above:
+Three things in there are less obvious than they look:
 
-1. `include={"authorization"}` — FastMCP strips `Authorization` by default. Without this the local
-   path silently never works. See the next section; this argument is more subtle than it looks.
-2. Header keys are **lowercase**. `h.get("X-Amzn-...")` returns `None` forever and you will stare at
-   it. This is a property of the framework, not of HTTP.
-3. **Custom header first** (rule 1). Deployed, `Authorization` is occupied.
-4. **`Authorization` second** (rule 2), defaulting to `""` so the code below never sees `None`.
-5. **`AWS4-` guard** (rule 3) — belt and braces for the case where a signature reaches the fallback.
-6. `Bearer ` prefix stripped if present, taken as-is if not. Callers will send it both ways; accept
-   both rather than documenting a distinction nobody will read.
-7. **Explicit failure naming both headers.** See [Failing safely](#failing-safely).
+1. `include={"authorization"}` — FastMCP strips `Authorization` by default. Without this argument
+   the function silently never works. See [Reading headers in FastMCP](#reading-headers-in-fastmcp);
+   the argument does not mean what the name suggests.
+2. Header keys are **lowercase**. `h.get("Authorization")` returns `None` forever and you will stare
+   at it. That is a property of the framework, not of HTTP.
+3. The `Bearer ` prefix is stripped if present and the value taken as-is if not. Callers will send it
+   both ways; accept both rather than documenting a distinction nobody will read.
+
+## When `Authorization` is already taken
+
+Put this server behind anything that authenticates inbound and the header stops being free. That
+layer will almost always claim it:
+
+- An API gateway with its own bearer token expects it there.
+- A JWT authorizer expects the OIDC token there.
+- AWS SigV4 puts the signature there (`AWS4-HMAC-SHA256 Credential=...`).
+- A gateway may validate, rewrite, or strip it before your code sees anything.
+- mTLS is the happy exception — it lives in the TLS handshake and leaves the header alone.
+
+The trap is that the collision only appears on deploy. `Authorization: Bearer <servicenow-token>`
+works perfectly on your laptop, then breaks behind the gateway in a way that reads like a credential
+problem rather than a plumbing one — because what arrives at ServiceNow *is* a credential, just the
+wrong one.
+
+The general rule when it happens:
+
+**Move the downstream credential to a dedicated header, and check that header FIRST, falling back to
+`Authorization`.**
+
+```python
+raw = (h.get("x-servicenow-token") or h.get("authorization", ""))
+```
+
+The order is load-bearing, not stylistic. Behind an inbound layer `Authorization` is *always*
+populated with the inbound credential, so checking it first forwards a gateway token to ServiceNow
+and produces a `401` that looks like a bad ServiceNow token. Keeping `Authorization` as the fallback
+means **one code path** for local and deployed — no `if DEPLOYED:` branch, which is the branch that
+only ever gets exercised in production.
+
+Two things go with it:
+
+- **Reject the inbound credential explicitly** if it has a recognizable shape. SigV4 always begins
+  `AWS4-`; a JWT is three base64url segments separated by dots; a bearer from your own issuer has a
+  known `iss`. You are not doing security here — the front door already validated it — you are
+  converting a *confusing* failure (downstream `401`, wrong-looking) into a *clear* one ("missing
+  token", right-looking). Worth three lines.
+- **Find your platform's header allowlist before you write the tool.**
+
+!!! warning "Managed platforms strip unknown headers by default"
+    Managed runtimes forward a conservative header set and drop the rest silently. Your custom header
+    arrives as `None` and there is no log line explaining why.
+
+    Every layer has its own mechanism you must go and read: API Gateway HTTP API request parameter
+    mappings, ALB and CloudFront header forwarding policies, Cloud Run ingress rules, an nginx or
+    Envoy filter that drops unknown headers, a service mesh sidecar. Assume stripping until you have
+    proof otherwise. Some platforms also constrain the *name* — a required prefix, or only
+    `Authorization` permitted — which decides your header name for you.
+
+!!! note "A worked example lives in git"
+    The `bedrock-agentcore` branch of this repo runs exactly this collision: AgentCore Runtime takes
+    `Authorization` for IAM SigV4, so the ServiceNow token moves to
+    `X-Amzn-Bedrock-AgentCore-Runtime-Custom-ServiceNow-Token` — a name dictated by the platform's
+    allowlist rules — with `Authorization` kept as the local fallback and an `AWS4-` guard on it.
+    Read the branch's `_token()` and its deployment docs if you are about to hit this.
 
 ## Reading headers in FastMCP
 
@@ -203,7 +220,7 @@ problem headers — `host`, `content-length`, `content-type`, `connection`, `tra
     `Authorization` header — it *subtracts* from the default exclusion set. Every other header is
     still returned. The implementation is literally `exclude_headers -= include`.
 
-    Consequence: your custom header needs no mention in `include` and is already present. And if you
+    Consequence: a custom header needs no mention in `include` and is already present. And if you
     were relying on `include` to limit what your code can see, it does not do that.
 
 **It returns `{}` outside an HTTP context rather than raising.** Safe to call unconditionally — from
@@ -214,7 +231,7 @@ headers helper unless you genuinely need the request object.
 **Context propagates into worker threads.** FastMCP runs synchronous tools in a worker thread by
 default, which reasonably raises the question of whether a `ContextVar`-backed lookup still resolves.
 It does — this project verified it empirically, with sync tools calling `_token()` through the worker
-thread on a live deployment. You do not need `async def` on every tool to read headers.
+thread. You do not need `async def` on every tool to read headers.
 
 ## Making it stateless
 
@@ -240,24 +257,24 @@ request, so you can scale horizontally behind a plain load balancer with no stic
 
 ## Failing safely
 
-### Name both headers in the error
+### Name the header in the error
 
 ```python
-raise ValueError("Missing token. Send Authorization: Bearer <token>, or "
-                 "X-Amzn-Bedrock-AgentCore-Runtime-Custom-ServiceNow-Token on AgentCore.")
+raise ValueError("Missing token. Send Authorization: Bearer <servicenow-oauth-token>.")
 ```
 
 A missing or unforwarded credential is the single most common integration failure with this pattern,
 and it is what a stripped header looks like from inside your code. "Unauthorized" costs the
-integrator hours. Naming both accepted headers turns it into a thirty-second fix — they will
-immediately see which one they should be sending and check their allowlist.
+integrator hours; naming the exact header and scheme turns it into a thirty-second fix. If you are
+accepting two headers (see [above](#when-authorization-is-already-taken)), name both — the reader
+immediately sees which one they should be sending and goes to check their allowlist.
 
 ### Never log headers
 
-!!! danger "Platform sample code logs the whole header dict"
+!!! danger "Sample code logs the whole header dict"
     You will find `print(dict(request.headers))` in more than one getting-started guide, and it is a
-    reasonable thing to write when the only header is a signature the platform already validated. In
-    a passthrough server that same line writes a **live downstream credential** to CloudWatch, where
+    reasonable thing to write when the only header is one the platform already validated. In a
+    passthrough server that same line writes a **live downstream credential** to your log sink, where
     it will sit for the retention period, readable by everyone with log access.
 
     The credential is forwarded verbatim into your process. Log header *names* if you must debug
@@ -295,7 +312,7 @@ rights, which is exactly why they were issued.
 
 ## Applying this to another API
 
-To point this server at Jira, GitHub, Salesforce, Workday, or an internal service, five things
+To point this server at Jira, GitHub, Salesforce, Workday, or an internal service, four things
 change:
 
 1. **The base URL environment variable.** `SERVICENOW_INSTANCE_URL` becomes
@@ -306,20 +323,18 @@ change:
    token wants HTTP Basic (`base64(email:token)`), not Bearer; Salesforce and Workday are Bearer;
    plenty of internal services use a bespoke `X-Api-Key`. Check the actual docs — this is a one-line
    change that produces a `401` if you guess wrong.
-3. **The custom header name.** Same shape, different name, and re-check it against your platform's
-   allowlist rules.
-4. **The tool set.** Six incident tools become six issue tools, six record tools, whatever the
+3. **The tool set.** Six incident tools become six issue tools, six record tools, whatever the
    domain is.
-5. **The identifier validation regex.** `INC\d+|[0-9a-f]{32}` becomes `[A-Z][A-Z0-9]+-\d+` for a
-   Jira key, an owner/repo pattern for GitHub, an 15-or-18-character alphanumeric for a Salesforce
+4. **The identifier validation regex.** `INC\d+|[0-9a-f]{32}` becomes `[A-Z][A-Z0-9]+-\d+` for a
+   Jira key, an owner/repo pattern for GitHub, a 15-or-18-character alphanumeric for a Salesforce
    ID. Keep it strict, keep it an allowlist, keep it at the boundary.
 
 What does **not** change:
 
 - The two-layer model, and the discipline of debugging the layers separately.
-- Header precedence: custom header first, `Authorization` as the local fallback, inbound scheme
-  explicitly rejected.
-- Finding and configuring your platform's header allowlist before anything works.
+- Header precedence, the moment an inbound layer appears: dedicated header first, `Authorization` as
+  the fallback, inbound scheme explicitly rejected.
+- Finding and configuring the header allowlist of whatever sits in front, before anything works.
 - `stateless_http=True`.
 - Reading the credential per request, never caching it.
 - Never logging headers; header-only transport; validating anything that reaches a URL path.

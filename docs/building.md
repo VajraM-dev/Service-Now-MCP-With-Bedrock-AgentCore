@@ -1,34 +1,35 @@
-# Building an MCP server for AgentCore
+# Building an MCP server
 
-How to write an MCP server that AgentCore Runtime will actually accept and that a model can
-actually use. This page is about the server; [Deployment](deployment.md) is about shipping it, and
-[Downstream auth](downstream-auth.md) is about the credential it carries onward.
+How to write an MCP server that a model can actually use and that you can run anywhere a process
+runs. This page is about the server; [Downstream auth](downstream-auth.md) is about the credential
+it carries onward.
 
 The worked example is a ServiceNow incident server — six tools, two dependencies, one file. Nothing
 below is ServiceNow-specific except the field names.
 
-## The runtime contract
+## Serving over HTTP
 
-AgentCore does not negotiate. It starts your process, health-checks a fixed address, and routes
-POSTs to a fixed path. Every requirement below has a failure mode that looks like something else.
-
-| Requirement | Get it wrong and |
-| --- | --- |
-| Bind `0.0.0.0` | `127.0.0.1` binds inside the container's own loopback. The process is up, the logs are clean, and nothing outside the container can reach it. Reads as a health-check timeout. |
-| Port **8000** for `--protocol MCP` | `8080` is the HTTP protocol port, `9000` is A2A. A server listening on the wrong one fails the health check with no MCP-level error, because no MCP request was ever made. |
-| Path `/mcp`, POST only | Requests to any other path 404. `GET /mcp` is not a fallback — there is no SSE-upgrade endpoint to discover. |
-| Streamable HTTP transport | The older HTTP+SSE two-endpoint transport does not fit the single-path contract. |
-| Tolerate an injected `Mcp-Session-Id` | AgentCore generates the id and injects it. A server that tracks sessions will not recognise an id it never issued and will reject the request. `stateless_http=True` sidesteps this: every request stands alone and the header is ignored. |
-
-One line satisfies all of it:
+One line puts the whole thing on the network:
 
 ```python
 mcp.run(transport="http", host="0.0.0.0", port=int(os.getenv("PORT", 8000)),
         path="/mcp", stateless_http=True)
 ```
 
-`PORT` stays overridable so a local run can move off 8000 when MkDocs wants it — the default is the
-contract.
+| Argument | What it does |
+| --- | --- |
+| `transport="http"` | Streamable HTTP — a single endpoint that takes POSTed JSON-RPC and may stream the reply. The older HTTP+SSE transport used two endpoints and is not what you want for anything new. |
+| `host="0.0.0.0"` | Bind all interfaces. **In a container this is mandatory:** `127.0.0.1` binds the container's own loopback, so the process is up, the logs are clean, and nothing outside can reach it. Reads as a health-check timeout, not as a bind error. Locally, `127.0.0.1` is the better default — it keeps the port off your LAN. |
+| `port=...` | 8000 by default, overridable so a local run can move off it when something else wants the port. |
+| `path="/mcp"` | The conventional endpoint. Not a protocol requirement, but every client, gateway example, and doc assumes it; picking something else buys nothing and costs an explanation in every integration. |
+| `stateless_http=True` | Every request stands alone. No session to establish, no session id to track. |
+
+`stateless_http` earns its place three times over: no session affinity, so any replica can serve any
+request and a plain round-robin load balancer works with no sticky sessions; no session state to
+leak, which is a **correctness** requirement when the request carries a per-user credential (see
+[Downstream auth](downstream-auth.md#making-it-stateless)); and no `initialize` handshake to perform
+before a one-shot `tools/call`, which makes the curl in [Testing](#testing-without-the-network) a
+single request.
 
 ### Content negotiation
 
@@ -49,10 +50,8 @@ for you.
     non-200. Monitoring that alerts on 5xx will see a perfectly healthy server while every call
     fails.
 
-    The one to know by name: **`-32005 RetryableConflictException`** also arrives as a 200. MCP
-    clients do **not** auto-retry it — the retry is yours to write, or the call just fails.
-
-A tool that raises becomes `"isError": true` in a 200 body. Same rule.
+A tool that raises becomes `"isError": true` in a 200 body. Same rule. Read the body, not the status
+line.
 
 ## Choosing the framework shape
 
@@ -205,7 +204,7 @@ holds the credential that produced it — they are entitled to that instance's e
 body is the only thing that distinguishes an ACL denial from a bad field name from an expired
 token. Without it every failure is an opaque 403.
 
-What never goes in: the credential itself. `_token()`'s error names the headers it looked at and
+What never goes in: the credential itself. `_token()`'s error names the header it looked at and
 nothing it found.
 
 Errors are also worth raising where the downstream *doesn't*. ServiceNow returns 200 when a state
@@ -213,31 +212,40 @@ model rule silently blocks a transition, so `resolve_incident` re-reads the stat
 raises if it did not take. A tool that reports success on a write that did not happen is worse than
 one that fails.
 
-## Dependencies and the deployment bundle
+## Dependencies
 
 Runtime dependencies here: `fastmcp` and `httpx`. That is the whole list, and it should stay short —
-every dependency is install time on every cold start and a version that can drift under you in a
-managed runtime.
-
-Client-only and tooling dependencies go in **non-default dependency groups**, so the export that
-builds the bundle drops them:
+every dependency is install time on every cold start, attack surface you did not write, and a
+version that can drift under you.
 
 ```toml
 dependencies = ["fastmcp>=3.4", "httpx>=0.27"]
 
 [dependency-groups]
-dev  = ["mcp-proxy-for-aws>=1.6.4"]   # SigV4 signing, client side only
 docs = ["mkdocs-material>=9.5"]
 ```
 
-```bash
-uv export --format requirements-txt --no-hashes --no-dev --no-emit-project -o requirements.txt
+`docs` is a **non-default dependency group**, so `uv sync` does not install it and it never reaches
+the image. Anything client-side or tooling-only belongs in a group like that, never in
+`dependencies`.
+
+The portable unit is the `Dockerfile`:
+
+```dockerfile
+FROM ghcr.io/astral-sh/uv:python3.11-bookworm-slim
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-cache
+COPY server.py ./
+EXPOSE 8000
+CMD ["uv", "run", "--no-dev", "server.py"]
 ```
 
-`mcp-proxy-for-aws` pulls in `boto3`; `--no-dev` keeps all of it out of the deployed bundle. The
-server never signs anything — AgentCore verifies SigV4 before the request reaches your process.
-`docs` is non-default too, so `mkdocs-material` never ships either. Details of the export and
-deploy steps are in [Deployment](deployment.md).
+Seven lines and no build script. Lockfile and manifest are copied before the source so the dependency
+layer caches across code changes; `--frozen` fails the build rather than silently resolving something
+new; the server binds `0.0.0.0:8000`, which is what `EXPOSE` advertises. `SERVICENOW_INSTANCE_URL` is
+the only required environment variable — there are no credentials to inject, which is the point of
+[passthrough](downstream-auth.md).
 
 ## Testing without the network
 
@@ -256,8 +264,8 @@ headers and `_call` for outbound HTTP — and covers three things:
 
 | Check | What it pins |
 | --- | --- |
-| Credential precedence | the custom header wins over `Authorization`; `Bearer ` is stripped case-insensitively; a missing token raises instead of calling downstream anonymously |
-| Inbound-signature guard | an `AWS4-HMAC-SHA256` value in `Authorization` is never mistaken for a downstream token — on a deployed runtime that header always holds the AWS signature |
+| Token extraction | `Bearer ` is stripped case-insensitively, a bare token is accepted, and a missing header raises instead of calling downstream anonymously |
+| Identifier handling | a 32-hex sys_id is used directly with **no** lookup, an INC number resolves through one, an unknown number raises |
 | Path-traversal rejection | `../sys_user`, `INC1/../sys_user`, `<32-hex>/../sys_user` and friends are refused *before* any lookup, asserted by a `_call` stub that fails if called |
 
 That shape is deliberate. For a server like this, the tool bodies are thin wrappers over an HTTP
@@ -292,7 +300,34 @@ data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"[…]"
 `jq` on that body returns nothing — strip the `data: ` prefix. And read `isError`, not the status
 line: the 200 describes the transport, not the tool.
 
+`test_client.py` is the same smoke test through the real MCP SDK, and it points at `MCP_URL` — so the
+identical script exercises localhost and a deployed URL.
+
+## Deploying it
+
+There is no special runtime here. It is an ordinary HTTP service: a container, ECS or Cloud Run or
+Fly or a VM with systemd — anything that can run a process and terminate TLS. The requirements are
+short.
+
+- **Reachable over HTTPS.** The caller's downstream credential is in a header on every request;
+  plaintext is not an option.
+- **`/mcp` routed to the process**, POST allowed, and the request body not buffered to death by a
+  proxy with a small default.
+- **Whatever inbound protection you choose in front.** The server has none of its own by design —
+  see [the two-layer model](downstream-auth.md#the-two-layer-model) for what that does and does not
+  cover, and expect to move the ServiceNow token off `Authorization` if the layer you add wants it.
+
+`stateless_http=True` means horizontal scaling needs nothing extra: no sticky sessions, no shared
+store, no draining logic. Scale on CPU and forget about it.
+
+!!! note "A worked managed-runtime example"
+    The `bedrock-agentcore` branch deploys this same server to AWS Bedrock AgentCore Runtime with
+    IAM SigV4 inbound auth — deploy and teardown scripts, the header collision that follows, and the
+    platform-specific contract it imposes. Useful as a concrete instance of "put something in front
+    of it", not as a requirement.
+
 ## Next
 
-- [Deployment](deployment.md) — configure, deploy, and tear down on AgentCore Runtime
 - [Downstream auth](downstream-auth.md) — carrying the caller's credential to the downstream API
+- [Getting started](getting-started.md) — run it locally
+- [Troubleshooting](troubleshooting.md) — when it doesn't

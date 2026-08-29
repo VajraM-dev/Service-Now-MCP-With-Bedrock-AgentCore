@@ -16,62 +16,39 @@ the real user.
 **Cost.** Token lifetime becomes the caller's problem — 30 minutes on this instance, with no refresh
 handling in the server. That is the correct place for it to live.
 
-## IAM SigV4 for AgentCore inbound auth
+## No inbound auth in the server itself
 
-**Decision.** No `authorizerConfiguration`; callers sign with AWS credentials.
+**Decision.** The MCP layer is unauthenticated. The bearer token is a *downstream* credential, not a
+gate on this server.
 
-**Rejected: JWT authorizer.** It requires standing up Cognito or another OIDC provider purely to gate
-the endpoint, and a runtime is either SigV4 or JWT — never both. ServiceNow is not a usable issuer
-for AgentCore's validator, so the JWT would have to come from a second identity system that exists
-only to satisfy this check.
+**Why.** Adding an inbound layer means picking an identity system, and the right choice depends
+entirely on where you run it — a private network needs nothing, a public endpoint wants a gateway,
+a managed runtime brings its own. Baking one in would couple the server to a deployment shape.
+An invalid token fails at ServiceNow regardless, so the server is never the thing protecting data.
 
-**Consequence.** SigV4 occupies the `Authorization` header, which forces the next decision.
+**Cost, stated plainly.** A publicly exposed instance is an open proxy and a DoS surface. Requests
+cannot reach data, but they can consume resources. Put a network boundary or a gateway in front.
 
-## The ServiceNow token rides `X-Amzn-Bedrock-AgentCore-Runtime-Custom-ServiceNow-Token`
+**What this looked like when it wasn't true.** The `bedrock-agentcore` branch deploys behind IAM
+SigV4, which claims the `Authorization` header — so the ServiceNow token has to move to a dedicated
+header, and `_token()` must check that one *first*. An earlier revision checked `Authorization`
+first and would have read the SigV4 signature as the ServiceNow token, failing every deployed call.
+Caught in review. That is the general shape of the problem whenever an inbound layer exists, and the
+reason it is worth keeping separate from the server's own logic.
 
-**Decision.** Deployed, the token travels in that header, allowlisted at `agentcore configure` time.
+## Deployment kept off this branch
 
-**Why not `Authorization`.** It is the SigV4 signature on a deployed runtime. AgentCore additionally
-permits allowlisting `Authorization` *only* when a JWT authorizer is configured.
+**Decision.** `master` is a plain HTTP service with a `Dockerfile`. The AWS Bedrock AgentCore
+deployment lives on the `bedrock-agentcore` branch.
 
-**Why not a plain custom name like `X-ServiceNow-Token`.** This was the original choice and it was
-wrong. Research surfaced a 2026 release note allowing arbitrary custom headers, but the installed
-toolkit's own help text still restricts the allowlist to `Authorization` or the
-`X-Amzn-Bedrock-AgentCore-Runtime-Custom-*` prefix, and the toolkit does **no** client-side
-validation — an invalid name passes straight through to `CreateAgentRuntime` and fails there. The
-prefixed form is valid under both the old and new rules, at zero cost. When two sources disagree,
-take the option that is correct under either.
+**Why.** The deployment was working and verified, but it dragged in SigV4 signing on every client,
+a custom header name, a header allowlist, an ARN-encoded endpoint URL, and a toolkit whose
+`direct_code_deploy` mode is gated behind a `zip` binary it never invokes. None of that is inherent
+to the MCP server — all of it is inherent to that one runtime. Clients that cannot sign requests
+(most of them) could not connect at all.
 
-**Precedence matters.** `_token()` checks the custom header *first*, then `Authorization`, and
-rejects any value starting with `AWS4-`. An earlier version checked `Authorization` first, which
-would have made every deployed call read the SigV4 signature as the ServiceNow token. Caught in
-review, before deployment.
-
-## `direct_code_deploy`, not a container
-
-**Decision.** `--deployment-type direct_code_deploy`.
-
-**Why.** The container path requires a `linux/arm64` cross-build (x86 images fail at runtime with
-silent import errors), an ECR repository, a CodeBuild project, and a Docker daemon. This server has
-two dependencies and no system-level requirements. CodeZip skips all of it, and teardown has fewer
-resources to chase.
-
-**Cost.** The `zip` precondition check, which is a toolkit bug rather than a real constraint. See
-[Troubleshooting](troubleshooting.md).
-
-## `bedrock-agentcore-starter-toolkit`, despite deprecation
-
-**Decision.** Keep the Python toolkit rather than migrating to the npm `@aws/agentcore` CLI.
-
-**Trade-off, stated plainly.** The new CLI is CFN-backed, so teardown is a single stack deletion and
-strictly cleaner. But it requires npm and a `cdk bootstrap` of the account. The starter toolkit still
-works, needs neither, and its gap — it does not delete CloudWatch log groups — is closed by six
-lines in `teardown.sh`. For a single-agent project that is the better trade.
-
-**Known sharp edge.** `agentcore destroy` deletes the IAM execution role unless another agent in the
-same local `.bedrock_agentcore.yaml` references it. A role shared with an agent configured on another
-machine would go with it. Only relevant if you pass `--execution-role` pointing at a pre-existing
-role, which these scripts do not.
+A plain HTTP server with a bearer token runs anywhere and every MCP client can talk to it. The
+managed-runtime version is preserved intact for anyone who wants it.
 
 ## Strict validation on the incident identifier
 
@@ -111,21 +88,23 @@ paths interpreting the same field differently is a bug waiting to happen.
 **Cost.** Reference fields need sys_ids, which is less convenient for an LLM caller. A user-lookup
 tool would fix that, and is out of scope for six incident tools.
 
-## Client-only dependencies excluded from the bundle
+## Two runtime dependencies, and no more
 
-**Decision.** `mcp-proxy-for-aws` lives in the `dev` dependency group; `deploy.sh` runs
-`uv export --no-dev`.
+**Decision.** `fastmcp` and `httpx`. Everything else lives in a non-default dependency group.
 
-**Why.** It is needed only for SigV4 signing in `test_client.py`, and it pulls boto3. There is no
-reason to ship boto3 into a runtime that never calls AWS APIs.
+**Why.** Dropping the AgentCore deployment also dropped `mcp-proxy-for-aws` and, with it, boto3 —
+which existed solely to SigV4-sign requests from the test client. A server that speaks plain HTTP
+and forwards a header needs no SDK. `docs` is a non-default group, so mkdocs never reaches the
+image either.
 
 ## `--env-file` rather than dotenv in the server
 
 **Decision.** The server reads plain environment variables; `.env` is loaded by `uv run --env-file`
-locally and by `--env` at deploy time.
+locally and by `docker run -e` in a container.
 
-**Why.** In production the configuration comes from AgentCore's environment. Loading a dotenv file
-inside the server would add a dependency and a code path that only ever runs on a developer laptop.
+**Why.** Every deployment target already has a way to set environment variables. Loading a dotenv
+file inside the server would add a dependency and a code path that only ever runs on a developer
+laptop.
 
 ## Browser authorization_code as the primary token flow
 
@@ -138,8 +117,11 @@ known causes of ROPC failure on a modern PDI. Stdlib only — `http.server`, `we
 `urllib` — so it adds no dependency.
 
 **Not MCP's own OAuth handshake.** FastMCP can advertise OAuth metadata and let the MCP client run
-the flow, which would be the most idiomatic answer. It conflicts with SigV4 inbound auth on
-AgentCore, so it is not available in this deployment shape.
+the browser flow itself, which is the most idiomatic answer and would remove `login.py` entirely.
+It is the natural next step now that nothing competes for the `Authorization` header — it was
+impossible under the previous SigV4 deployment. Left undone because ServiceNow publishes no OIDC
+discovery document, which is the same gap that killed the single-token experiment in the
+[build log](build-log.md).
 
 ## Errors surface the ServiceNow response body
 

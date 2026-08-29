@@ -23,17 +23,11 @@ mcp = FastMCP("servicenow-incidents")
 
 
 def _token() -> str:
-    h = get_http_headers(include={"authorization"})
-    # Deployed, the token rides the custom header (Authorization holds the SigV4 signature).
-    # Locally, plain Authorization: Bearer works.
-    raw = (h.get("x-amzn-bedrock-agentcore-runtime-custom-servicenow-token")
-           or h.get("authorization", ""))
-    if raw.startswith("AWS4-"):
-        raw = ""  # SigV4 signature, not a ServiceNow token
+    # FastMCP drops Authorization by default; `include` puts it back.
+    raw = get_http_headers(include={"authorization"}).get("authorization", "")
     token = raw[7:] if raw.lower().startswith("bearer ") else raw
     if not token:
-        raise ValueError("Missing token. Send Authorization: Bearer <token>, or "
-                         "X-Amzn-Bedrock-AgentCore-Runtime-Custom-ServiceNow-Token on AgentCore.")
+        raise ValueError("Missing token. Send Authorization: Bearer <servicenow-oauth-token>.")
     return token
 
 

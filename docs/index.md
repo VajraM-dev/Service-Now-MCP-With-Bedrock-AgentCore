@@ -1,92 +1,101 @@
 # Building an MCP server with downstream auth
 
-How to build an MCP server that calls a downstream API **as the end user** — forwarding the caller's
-own credential instead of holding one of its own — and how to deploy it to AWS Bedrock AgentCore
-Runtime.
+An MCP server that calls a downstream API **as the end user** — forwarding the caller's own bearer
+token instead of holding a credential of its own.
 
-ServiceNow is the worked example throughout. The pattern is the point.
+ServiceNow is the worked example. The pattern is the point.
 
 ## The problem this solves
 
 An MCP server that talks to a real system has to answer one question before anything else: *whose
 permissions apply?*
 
-The easy answer is a stored service account. It is also usually the wrong one. Every caller then acts
-with the service account's rights, the downstream audit trail attributes every change to a single
-identity, and the MCP server becomes a confused deputy — happy to do anything the service account
-can do, for anyone who can reach it.
+The easy answer is a stored service account. It is also usually the wrong one. Every caller then
+acts with the service account's rights, the downstream audit trail attributes every change to a
+single identity, and the MCP server becomes a confused deputy — happy to do anything the service
+account can do, for anyone who can reach it.
 
 The alternative is **credential passthrough**: the caller supplies their own token on each request,
 the server forwards it verbatim, and the downstream system's existing authorization does the rest.
 
-That is what this server does. It stores nothing, caches nothing, refreshes nothing, and holds no
-credentials in the container. Roughly 140 lines.
+## The whole design
 
-## The two layers people conflate
+```python
+def _token() -> str:
+    raw = get_http_headers(include={"authorization"}).get("authorization", "")
+    token = raw[7:] if raw.lower().startswith("bearer ") else raw
+    if not token:
+        raise ValueError("Missing token. Send Authorization: Bearer <servicenow-oauth-token>.")
+    return token
+```
 
-| Layer | Mechanism here | Answers |
-|---|---|---|
-| **Inbound** | AWS IAM SigV4 | *May you call this MCP server at all?* |
-| **Downstream** | Forwarded user token | *What may you do once you are in?* |
-
-Different systems, different failure modes, debugged separately. Conflating them is the most common
-source of confusion in this design.
-
-## The trap worth knowing before you start
-
-Both layers want the `Authorization` header.
-
-Inbound auth takes it — SigV4 puts a signature there, a JWT authorizer puts a bearer token there.
-So on a deployed server, the downstream credential usually **cannot** travel in `Authorization`,
-even though that is the obvious place for it and the place it works fine locally.
-
-Here the downstream token rides `X-Amzn-Bedrock-AgentCore-Runtime-Custom-ServiceNow-Token`,
-explicitly allowlisted at deploy time. The server checks that header first, falls back to
-`Authorization` for local development, and refuses any value starting with `AWS4-` so an inbound
-signature is never mistaken for a downstream credential.
-
-Get the precedence backwards and every deployed call fails. That very bug was caught in review here,
-before deployment — see the [build log](build-log.md).
-
-Full treatment: [Downstream credential passthrough](downstream-auth.md).
-
-## Architecture
+That is the entire auth layer. Nothing is stored, cached, refreshed, or minted. The container holds
+no credentials. Every call runs under the ACLs of whoever the token belongs to, and token lifetime
+is the caller's problem — which is exactly where it belongs.
 
 ```
-MCP client                AgentCore Runtime              Downstream API
-    │                            │                            │
-    │  SigV4-signed POST /mcp    │                            │
-    │  X-Amzn-…-ServiceNow-      │                            │
-    │    Token: <user token>     │                            │
-    ├───────────────────────────>│                            │
-    │                            │  forwarded verbatim        │
-    │                            ├───────────────────────────>│
-    │                            │  Authorization: Bearer …   │
-    │                            │<───────────────────────────┤
-    │<───────────────────────────┤                            │
+MCP client                    this server                    ServiceNow
+    │                              │                              │
+    │  POST /mcp                   │                              │
+    │  Authorization: Bearer <t>   │                              │
+    ├─────────────────────────────>│                              │
+    │                              │  forwarded verbatim          │
+    │                              ├─────────────────────────────>│
+    │                              │  Authorization: Bearer <t>   │
+    │                              │<─────────────────────────────┤
+    │<─────────────────────────────┤                              │
 ```
+
+## Tools
+
+| Tool | Purpose |
+|---|---|
+| `list_incidents` | search with a ServiceNow encoded query |
+| `get_incident` | fetch by `INC…` number or sys_id, with the journal thread |
+| `create_incident` | new incident |
+| `update_incident` | patch arbitrary fields |
+| `add_comment` | append a work note or customer-visible comment |
+| `resolve_incident` | state, close code, and notes in one write |
+
+Full parameter and response detail in the [Tool reference](tools.md).
 
 ## Stack
 
-- **FastMCP 3.4.7** — streamable HTTP at `/mcp`, `stateless_http=True`
+- **FastMCP** — streamable HTTP at `/mcp`, `stateless_http=True`
 - **httpx** — the only other runtime dependency
-- **uv** — packaging; `uv export --no-dev` builds the deployment bundle
-- **Bedrock AgentCore Runtime** — `direct_code_deploy`: no Docker, no ECR, no ARM64 cross-build
-- **bedrock-agentcore-starter-toolkit** — `agentcore configure` / `deploy` / `destroy`
+- **uv** — packaging
+- **Dockerfile** — runs anywhere that runs a container
 
-## Where to start
+Two runtime dependencies. The server is a single file, roughly 130 lines.
+
+!!! note "No inbound auth of its own"
+    The server is deliberately unauthenticated at the MCP layer — an invalid token simply fails at
+    ServiceNow. That is fine on a private network or behind a gateway, but a publicly exposed
+    instance is an open proxy and a DoS surface. See [Authentication](authentication.md).
+
+## A note on deployment
+
+This is an ordinary HTTP service. Run the container anywhere that terminates TLS and routes `/mcp`.
+
+The `bedrock-agentcore` git branch holds a fully working deployment to AWS Bedrock AgentCore
+Runtime, including IAM SigV4 inbound auth and one-command teardown. It is preserved as a worked
+example of a managed-runtime deployment — and of what happens when an inbound auth layer claims the
+`Authorization` header and the downstream token has to move elsewhere. That complexity is the reason
+it lives on a branch rather than here.
+
+## Where to go next
 
 **Building your own:**
 
 - [Downstream credential passthrough](downstream-auth.md) — the pattern, generalized
-- [Building an MCP server for AgentCore](building.md) — the runtime contract, tool design, validation
-- [Deployment](deployment.md) — deploy and tear down, with every flag explained
+- [Building an MCP server](building.md) — serving over HTTP, tool design, validation
 
 **Running this one:**
 
 - [Getting started](getting-started.md) — install, run locally, self-check
 - [ServiceNow setup](servicenow-setup.md) — OAuth application, roles, scope restriction
 - [Tool reference](tools.md) — the six incident tools
+- [Authentication](authentication.md) — the token model and how to get one
 
 **Understanding it:**
 

@@ -1,10 +1,9 @@
 # ServiceNow Incident MCP
 
 FastMCP server exposing 6 ServiceNow incident tools over streamable HTTP at `/mcp`.
-The caller's bearer token is forwarded straight to ServiceNow — no credentials are stored server-side.
 
-Full documentation: `uv run --group docs mkdocs serve` — setup, tool reference, deployment,
-troubleshooting, design decisions, and a build log of everything that broke along the way.
+The caller's bearer token is forwarded straight to ServiceNow — no credentials are stored
+server-side, and every call runs under the ACLs of whoever the token belongs to.
 
 | Tool | Purpose |
 |---|---|
@@ -15,87 +14,49 @@ troubleshooting, design decisions, and a build log of everything that broke alon
 | `add_comment` | append a work note or customer comment |
 | `resolve_incident` | state=6 + close_code + close_notes in one write |
 
-## ServiceNow setup
-
-In the instance UI: **Application Registry** → New → *Create an OAuth API endpoint for external
-clients*. Name it `mcp-client`, save, then copy the Client ID and Secret. Confirm the API user holds
-the `snc_platform_rest_api_access` role, or every Table API call returns 403 regardless of admin.
-
-`.env` (gitignored):
-
-```
-SERVICENOW_INSTANCE_URL=https://dev12345.service-now.com
-SN_CLIENT_ID=...        # only used by get_token.sh, never by the server
-SN_CLIENT_SECRET=...
-```
-
-## Auth model
-
-The server does no OAuth. It reads the caller's token off each request header and forwards it
-verbatim to ServiceNow — nothing is cached, stored, or refreshed, and the container holds no
-credentials. Every call runs under the ACLs of whoever the token belongs to, and token lifetime is
-the caller's problem. `get_token.sh` is a local convenience for producing a token to test with;
-it is not part of the server.
-
-## Run locally
+## Run it
 
 ```bash
 uv sync
-uv run --env-file .env server.py
+uv run --env-file .env server.py          # http://localhost:8000/mcp
 ```
 
-Call it with `Authorization: Bearer <servicenow-oauth-token>`. Tokens last 30 minutes:
+Or in a container:
 
 ```bash
-eval "$(uv run --env-file .env login.py)"   # browser login + consent, returns a token
-MCP_URL=http://localhost:8000/mcp uv run test_client.py
+docker build -t servicenow-mcp .
+docker run -p 8000:8000 -e SERVICENOW_INSTANCE_URL=https://dev12345.service-now.com servicenow-mcp
 ```
 
-`login.py` is the authorization_code flow — it opens the instance login page, you authenticate and
-consent there, and only the code comes back here to be exchanged. Requires
-`Redirect URL = http://localhost:8765/callback` on the `mcp-client` record.
-
-`get_token.sh` is the password-grant fallback (`SN_USERNAME`/`SN_PASSWORD` from `.env`, or prompted).
-Useful for scripting, but ServiceNow restricts that grant on newer releases.
-
-## Deploy to Bedrock AgentCore
+Call it with `Authorization: Bearer <servicenow-oauth-token>`:
 
 ```bash
-uv tool install bedrock-agentcore-starter-toolkit
-SERVICENOW_INSTANCE_URL=https://dev12345.service-now.com ./deploy.sh
+eval "$(uv run --env-file .env login.py)"   # browser login, returns a token
+SERVICENOW_TOKEN=$SERVICENOW_TOKEN uv run test_client.py
 ```
 
-Deploys as `direct_code_deploy` (no Docker, no ECR, no ARM64 build) with `--protocol MCP`.
-Inbound auth is IAM SigV4, so callers sign requests with AWS credentials.
+`.env` needs `SERVICENOW_INSTANCE_URL`, plus `SN_CLIENT_ID` / `SN_CLIENT_SECRET` for `login.py`.
+The server itself only reads `SERVICENOW_INSTANCE_URL`.
 
-**On a deployed runtime the `Authorization` header carries the SigV4 signature**, so the ServiceNow
-token travels in `X-Amzn-Bedrock-AgentCore-Runtime-Custom-ServiceNow-Token` — AgentCore only forwards
-custom headers under that prefix, and only when allowlisted at configure time. The server accepts
-either that header or a plain `Authorization: Bearer` for local runs.
+## Test
 
 ```bash
-export AGENT_RUNTIME_ARN=<arn printed by deploy.sh>
-SERVICENOW_TOKEN=... uv run test_client.py
+uv run test_server.py    # offline self-check: token extraction, path-traversal rejection
 ```
 
-## Tear down
+## Docs
 
 ```bash
-./teardown.sh --dry-run   # preview
-./teardown.sh             # delete everything
+uv run --group docs mkdocs serve -a 127.0.0.1:8001
 ```
 
-`agentcore destroy` removes the runtime and endpoint, the IAM execution role, the CodeBuild project,
-and the uploaded code artifacts in S3. It does not touch CloudWatch log groups, so the script deletes
-those itself.
+Covers the passthrough pattern, ServiceNow setup and its traps, the tool reference, troubleshooting,
+design decisions, and a build log.
 
-It deletes the execution role unless another agent in the same local `.bedrock_agentcore.yaml`
-references it — a role shared with an agent configured elsewhere would go with it. Only relevant if
-you point `--execution-role` at a pre-existing role.
+## Branches
 
-## Notes
-
-- `AGENT_NAME` (default `servicenow_incidents`) and `AWS_REGION` (default `us-east-1`) override the defaults in both scripts. AgentCore names allow letters, digits, and underscores only.
-- `priority` is derived by ServiceNow from `impact` + `urgency`; set those, never `priority`.
-- `close_code` values differ per instance. List them with
-  `GET /api/now/table/sys_choice?sysparm_query=name=incident^element=close_code`.
+- `master` — this: a plain HTTP MCP server, no cloud coupling
+- `bedrock-agentcore` — a working deployment to AWS Bedrock AgentCore Runtime, with IAM SigV4
+  inbound auth and one-command teardown
+- `jwt-inbound-auth` — an experiment in using the ServiceNow token as the AgentCore inbound JWT.
+  It does not work, and the branch records why
