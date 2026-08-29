@@ -1,4 +1,22 @@
-# ServiceNow Incident MCP
+# ServiceNow Incident MCP — abandoned JWT experiment
+
+> **You are on the `jwt-inbound-auth` branch. This does not work.** It is kept as a record of a
+> failed experiment, not as a usable configuration.
+>
+> **The idea:** AgentCore's SigV4 inbound auth claims the `Authorization` header, forcing the
+> ServiceNow token into a second header and requiring every caller to sign requests. ServiceNow can
+> issue RS256 JWTs, so — the thought went — AgentCore could validate the *ServiceNow* token directly
+> via a JWT authorizer, collapsing two credentials into one `Authorization: Bearer`.
+>
+> **Why it fails:** AgentCore's `customJWTAuthorizer` requires a `discoveryUrl` and rejects a bare
+> JWKS URL. ServiceNow publishes a JWKS at `/oauth_jwks.do` but **no OIDC discovery document**
+> (15 paths probed). Hosting a substitute discovery document elsewhere fails too: AgentCore enforces
+> the OIDC rule that a document's `issuer` must match the origin it was served from. Verified by
+> mirroring the JWKS onto the same host — still `403 Invalid inbound token`.
+>
+> **Go to `master`** for the working server: the same six tools over plain HTTP with
+> `Authorization: Bearer <token>`, no cloud coupling. Or `bedrock-agentcore` for the working SigV4
+> deployment. Full evidence chain in `docs/build-log.md` §11 on `master`.
 
 FastMCP server exposing 6 ServiceNow incident tools over streamable HTTP at `/mcp`.
 The caller's bearer token is forwarded straight to ServiceNow — no credentials are stored server-side.
