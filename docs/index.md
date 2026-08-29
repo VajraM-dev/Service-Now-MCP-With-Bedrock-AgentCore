@@ -6,6 +6,20 @@ Runtime.
 
 ServiceNow is the worked example throughout. The pattern is the point.
 
+!!! warning "You are reading the `bedrock-agentcore` branch"
+    This version deploys to AWS Bedrock AgentCore Runtime behind IAM SigV4. It is verified end to
+    end, but SigV4 requires callers to **sign every request**, which Claude Code, MCP Inspector,
+    Azure AI Foundry, and the OpenAI Agents SDK cannot do — each would need a signing proxy.
+
+    **The `master` branch is the simpler answer:** the same six tools over plain HTTP with
+    `Authorization: Bearer <token>`, no cloud coupling, two runtime dependencies, and a Dockerfile.
+    Every MCP client can talk to it, and the auth layer is six lines.
+
+    Stay here for the managed-runtime deployment, or to see what happens when an inbound auth layer
+    claims the `Authorization` header and the downstream credential has to move elsewhere. That
+    collision — and the failed attempt to collapse both credentials into one — is what pushed the
+    project back to plain HTTP.
+
 ## The problem this solves
 
 An MCP server that talks to a real system has to answer one question before anything else: *whose

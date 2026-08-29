@@ -1,4 +1,16 @@
-# ServiceNow Incident MCP
+# ServiceNow Incident MCP — Bedrock AgentCore deployment
+
+> **You are on the `bedrock-agentcore` branch.** This version deploys to AWS Bedrock AgentCore
+> Runtime with IAM SigV4 inbound auth. It works and is verified end to end, but SigV4 means
+> **callers must sign every request** — which Claude Code, MCP Inspector, Azure AI Foundry, and the
+> OpenAI Agents SDK cannot do.
+>
+> **If you just want an MCP server, use `master` instead.** It is the same six tools over plain
+> HTTP with `Authorization: Bearer <token>`, no cloud coupling, two dependencies, and a Dockerfile.
+> Every MCP client can talk to it.
+>
+> Stay here if you specifically want the managed-runtime deployment, or want to see how an inbound
+> auth layer that claims the `Authorization` header changes the design.
 
 FastMCP server exposing 6 ServiceNow incident tools over streamable HTTP at `/mcp`.
 The caller's bearer token is forwarded straight to ServiceNow — no credentials are stored server-side.
