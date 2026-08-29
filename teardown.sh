@@ -27,5 +27,8 @@ aws logs describe-log-groups --region "$REGION" \
       aws logs delete-log-group --region "$REGION" --log-group-name "$lg" || true
     done || true   # grep exits 1 when there are no log groups; pipefail would abort the script
 
-rm -f requirements.txt .bedrock_agentcore.yaml
+# Only requirements.txt is ours to delete. `.bedrock_agentcore.yaml` holds EVERY configured agent,
+# and `agentcore destroy` already removes just this agent's entry -- deleting the file would strip
+# the config for any sibling agent and leave its AWS resources orphaned with no way to destroy them.
+rm -f requirements.txt
 echo "Teardown complete."
