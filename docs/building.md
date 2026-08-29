@@ -264,9 +264,9 @@ headers and `_call` for outbound HTTP — and covers three things:
 
 | Check | What it pins |
 | --- | --- |
-| Token extraction | `Bearer ` is stripped case-insensitively, a bare token is accepted, and a missing header raises instead of calling downstream anonymously |
-| Identifier handling | a 32-hex sys_id is used directly with **no** lookup, an INC number resolves through one, an unknown number raises |
-| Path-traversal rejection | `../sys_user`, `INC1/../sys_user`, `<32-hex>/../sys_user` and friends are refused *before* any lookup, asserted by a `_call` stub that fails if called |
+| `test_token_extraction` | `Bearer ` is stripped case-insensitively, a bare token is accepted, and a missing header raises instead of calling downstream anonymously |
+| `test_sys_id_passthrough` | a 32-hex sys_id is used directly with **no** lookup, an INC number resolves through one, an unknown number raises — and `../sys_user`, `INC1/../sys_user`, `<32-hex>/../sys_user` and friends are refused *before* any lookup, asserted by a `_call` stub that fails if called |
+| `test_instance_url_normalised` | a trailing slash on `SERVICENOW_INSTANCE_URL` never produces a double-slashed Table API URL |
 
 That shape is deliberate. For a server like this, the tool bodies are thin wrappers over an HTTP
 call — testing them offline mostly tests your mocks. The **auth and validation paths** are where the
@@ -306,8 +306,8 @@ identical script exercises localhost and a deployed URL.
 ## Deploying it
 
 There is no special runtime here. It is an ordinary HTTP service: a container, ECS or Cloud Run or
-Fly or a VM with systemd — anything that can run a process and terminate TLS. The requirements are
-short.
+Fly or a VM with systemd, or a serverless function with an HTTP adapter in front of it — anything
+that can run a process and terminate TLS. The requirements are short.
 
 - **Reachable over HTTPS.** The caller's downstream credential is in a header on every request;
   plaintext is not an option.
@@ -320,11 +320,15 @@ short.
 `stateless_http=True` means horizontal scaling needs nothing extra: no sticky sessions, no shared
 store, no draining logic. Scale on CPU and forget about it.
 
-!!! note "A worked managed-runtime example"
-    The `bedrock-agentcore` branch deploys this same server to AWS Bedrock AgentCore Runtime with
-    IAM SigV4 inbound auth — deploy and teardown scripts, the header collision that follows, and the
-    platform-specific contract it imposes. Useful as a concrete instance of "put something in front
-    of it", not as a requirement.
+!!! note "Two worked examples"
+    [AWS Lambda](lambda.md) behind the Lambda Web Adapter, on this branch: a zip and a layer put the
+    *unmodified* `server.py` on a public function URL, which is the cheapest demonstration that this
+    really is just an HTTP process. Nothing in the MCP code knows it is on Lambda.
+
+    The `bedrock-agentcore` branch is the opposite end — AWS Bedrock AgentCore Runtime with IAM
+    SigV4 inbound auth, where the header collision above stops being hypothetical and the platform
+    imposes its own contract. Useful as a concrete instance of "put something in front of it", not
+    as a requirement.
 
 ## Next
 

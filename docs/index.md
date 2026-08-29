@@ -66,7 +66,7 @@ Full parameter and response detail in the [Tool reference](tools.md).
 - **uv** — packaging
 - **Dockerfile** — runs anywhere that runs a container
 
-Two runtime dependencies. The server is a single file, roughly 130 lines.
+Two runtime dependencies. The server is a single file, roughly 140 lines.
 
 !!! note "No inbound auth of its own"
     The server is deliberately unauthenticated at the MCP layer — an invalid token simply fails at
@@ -77,12 +77,14 @@ Two runtime dependencies. The server is a single file, roughly 130 lines.
 
 This is an ordinary HTTP service. Run the container anywhere that terminates TLS and routes `/mcp`.
 
-Two git branches hold fully working deployments: `lambda-web-adapter` puts it on AWS Lambda behind
-the Lambda Web Adapter with a public function URL, and `bedrock-agentcore` deploys to AWS Bedrock
-AgentCore Runtime, including IAM SigV4 inbound auth and one-command teardown. The latter is a worked
-example of a managed-runtime deployment — and of what happens when an inbound auth layer claims the
-`Authorization` header and the downstream token has to move elsewhere. That complexity is the reason
-it lives on a branch rather than here.
+This branch ships one: [AWS Lambda](lambda.md) behind the Lambda Web Adapter, on a public function
+URL, deployed and torn down with one command each. `server.py` is unmodified — the adapter runs it
+as the same HTTP process, so nothing in the MCP code knows it is on Lambda.
+
+The `bedrock-agentcore` branch holds the other, on AWS Bedrock AgentCore Runtime with IAM SigV4
+inbound auth. It is a worked example of a managed-runtime deployment — and of what happens when an
+inbound auth layer claims the `Authorization` header and the downstream token has to move elsewhere.
+That complexity is why each deployment target gets its own branch instead of accreting here.
 
 ## Where to go next
 
@@ -97,6 +99,7 @@ it lives on a branch rather than here.
 - [ServiceNow setup](servicenow-setup.md) — OAuth application, roles, scope restriction
 - [Tool reference](tools.md) — the six incident tools
 - [Authentication](authentication.md) — the token model and how to get one
+- [AWS Lambda](lambda.md) — one-command deploy and teardown, packaging, and the traps
 
 **Understanding it:**
 

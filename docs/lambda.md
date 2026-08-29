@@ -49,13 +49,23 @@ Lambda is manylinux x86_64; the machine you build on may not be. `uv export` wri
 in the working tree — then:
 
 ```bash
-uv pip install --python-platform x86_64-manylinux2014 --python-version 3.11 --target .lambda-build
+uv pip install --python-platform x86_64-manylinux2014 --python-version 3.11 \
+  --target .lambda-build -r .lambda-build/requirements.txt
 ```
 
 cross-installs Linux wheels, so no Docker is needed to build a deployable package on Windows or
-macOS. The result is 17.2 MB zipped and ~62 MB unzipped, against limits of 50 MB for a direct upload
+macOS. The result is 16.9 MB zipped and ~55 MB unzipped, against limits of 50 MB for a direct upload
 and 250 MB unzipped — comfortable, but not by an order of magnitude. The packaging step asserts the
 zip is under 50 MB before it uploads.
+
+`bin/` is skipped when the zip is built. `--python-platform` cross-installs Linux *wheels*, but the
+console-script launchers are still generated for the build host — on Windows that is 15 `.exe` files
+Lambda will never run, and shipping them makes the artifact differ depending on who built it.
+
+`SERVICENOW_INSTANCE_URL` has to be a bare https host: no path, no port, no query. The deploy
+rejects anything else, because the value is interpolated into the AWS CLI's `--environment`
+shorthand, which splits on `,` and `=` — a value carrying either would quietly become a different
+set of environment variables.
 
 The handler lives in the repo as `lambda-run.sh` and is copied into the package as `run.sh`, the
 name the adapter execs. The rename is only to stop a Lambda-only file with a totally generic name
@@ -72,6 +82,9 @@ It was rejected anyway. Shipping the bytecode takes the package from 17.2 MB to 
 (62 → 98 MB unzipped), and measured end to end the cold start got *slower*: 4.33/4.38/4.39 s
 without it against 4.50/4.55/4.77 s with it, three trials each. The extra download and unzip more
 than eat the faster import. Recorded so nobody re-derives it.
+
+Both columns were measured before `bin/` was dropped from the zip, so both are about 0.4 s above
+what the current package does — the comparison between them still holds.
 
 ## The layer version is pinned by hand
 

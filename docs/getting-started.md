@@ -9,9 +9,12 @@ From a clean checkout to a running server, a minted token, and a green self-chec
 | Python 3.11+ | `requires-python = ">=3.11"` |
 | [uv](https://docs.astral.sh/uv/) | the only packaging tool used here — `uv sync`, `uv run` |
 | A ServiceNow instance with an OAuth app | see [ServiceNow setup](servicenow-setup.md) |
+| An AWS account and a configured `aws` CLI | **only for the Lambda deploy** — see [AWS Lambda](lambda.md) |
 
-A Personal Developer Instance is enough. There is no cloud account, no CLI to configure, and no
-build toolchain — the server is a plain HTTP process. Docker is optional.
+A Personal Developer Instance is enough. To *run* the server there is no cloud account, no CLI to
+configure, and no build toolchain — it is a plain HTTP process, and Docker is optional. Deploying it
+to Lambda is the exception: `deploy-lambda.sh` needs an AWS account, working `aws` credentials, and
+`uv` to cross-install the Linux wheels.
 
 ## Repo layout
 
@@ -27,6 +30,8 @@ build toolchain — the server is a plain HTTP process. Docker is optional.
 | `lambda-run.sh` | the Lambda handler, shipped into the package as `run.sh` — not for running the server locally |
 | `Dockerfile` | `uv`-based image; installs from the lockfile, runs `server.py` on port 8000 |
 | `pyproject.toml` | two runtime deps (`fastmcp`, `httpx`); `mkdocs-material` in the `docs` group |
+| `uv.lock` | the resolved dependency set — what `uv sync --frozen` and the Lambda package install from |
+| `.gitattributes` | pins `*.sh` to LF; CRLF breaks `/bin/sh` in Git Bash and inside the Lambda package |
 | `mkdocs.yml` | this site — Material theme, nav, admonition/superfences extensions |
 
 ## 1. Install

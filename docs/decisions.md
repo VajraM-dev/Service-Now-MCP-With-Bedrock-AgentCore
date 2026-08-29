@@ -36,19 +36,40 @@ first and would have read the SigV4 signature as the ServiceNow token, failing e
 Caught in review. That is the general shape of the problem whenever an inbound layer exists, and the
 reason it is worth keeping separate from the server's own logic.
 
-## Deployment kept off this branch
+## Deployments live on per-target branches
 
-**Decision.** `master` is a plain HTTP service with a `Dockerfile`. The AWS Bedrock AgentCore
-deployment lives on the `bedrock-agentcore` branch.
+**Decision.** `master` stays a plain HTTP service with a `Dockerfile` and nothing cloud-specific.
+Each working deployment gets its own branch: `bedrock-agentcore` for AWS Bedrock AgentCore Runtime,
+`lambda-web-adapter` (this one) for AWS Lambda behind the Web Adapter.
 
-**Why.** The deployment was working and verified, but it dragged in SigV4 signing on every client,
-a custom header name, a header allowlist, an ARN-encoded endpoint URL, and a toolkit whose
+**Why.** The AgentCore deployment was working and verified, but it dragged in SigV4 signing on every
+client, a custom header name, a header allowlist, an ARN-encoded endpoint URL, and a toolkit whose
 `direct_code_deploy` mode is gated behind a `zip` binary it never invokes. None of that is inherent
 to the MCP server — all of it is inherent to that one runtime. Clients that cannot sign requests
 (most of them) could not connect at all.
 
-A plain HTTP server with a bearer token runs anywhere and every MCP client can talk to it. The
-managed-runtime version is preserved intact for anyone who wants it.
+A plain HTTP server with a bearer token runs anywhere and every MCP client can talk to it. Each
+deployment is preserved intact on its own branch for anyone who wants it — and the ones that are
+worth having, like [AWS Lambda](lambda.md), add scripts beside `server.py` without touching it.
+
+## The Lambda function URL is public
+
+**Decision.** The deployed function URL is `AuthType: NONE`. Anyone can reach it.
+
+**Why.** It is the same posture as running the plain HTTP server anywhere else, made explicit. The
+server stores no credentials, so there is nothing on it to steal, and every request still has to
+carry a live ServiceNow OAuth token — without one ServiceNow answers `401` and the caller gets
+nothing.
+
+**Considered and rejected: `AWS_IAM`.** SigV4 claims the `Authorization` header, which already
+carries the caller's ServiceNow token. Adopting it means moving the token to a custom header and
+editing `server.py` — the exact header collision the `bedrock-agentcore` branch ran into, and the
+reason most MCP clients could not talk to that deployment at all.
+
+**Cost, stated plainly.** The endpoint is reachable by anyone, and an unauthenticated request still
+costs an invocation even though it can read nothing. The escape hatch is CloudFront with Origin
+Access Control in front of an `AWS_IAM` function URL, which keeps the signing at the edge and away
+from the MCP client. Details in [AWS Lambda](lambda.md#auth-posture).
 
 ## Strict validation on the incident identifier
 

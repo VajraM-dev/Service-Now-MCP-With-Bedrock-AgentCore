@@ -41,6 +41,15 @@ function URL, same `/mcp` transport. `docs/lambda.md` covers the packaging, the 
 the four traps (two-statement resource policy, Windows zip permissions, BUFFERED invoke mode, Git
 Bash mangling log group names on teardown).
 
+### Connect it to Azure AI Foundry
+
+Foundry's MCP tool dialog has an **OAuth Identity Passthrough** mode that matches this server
+exactly: point Auth URL at `<instance>/oauth_auth.do` and Token/Refresh URL at
+`<instance>/oauth_token.do`, give it the `mcp-client` credentials, and Foundry runs the same browser
+consent flow `login.py` does, then sends the user's ServiceNow token on every call.
+`docs/azure-foundry.md` has the full field mapping — and the redirect URL you have to add to the
+ServiceNow OAuth record first.
+
 Call it with `Authorization: Bearer <servicenow-oauth-token>`:
 
 ```bash
@@ -54,7 +63,7 @@ The server itself only reads `SERVICENOW_INSTANCE_URL`.
 ## Test
 
 ```bash
-uv run test_server.py    # offline self-check: token extraction, path-traversal rejection
+uv run test_server.py    # offline self-check: token extraction, path-traversal rejection, instance-URL normalisation
 ```
 
 ## Docs
@@ -68,9 +77,9 @@ design decisions, and a build log.
 
 ## Branches
 
-- `master` — this: a plain HTTP MCP server, no cloud coupling
-- `lambda-web-adapter` — AWS Lambda behind the Lambda Web Adapter, with a public function URL and
-  one-command teardown
+- `master` — a plain HTTP MCP server, no cloud coupling
+- `lambda-web-adapter` — this: AWS Lambda behind the Lambda Web Adapter, with a public function URL
+  and one-command teardown
 - `bedrock-agentcore` — a working deployment to AWS Bedrock AgentCore Runtime, with IAM SigV4
   inbound auth and one-command teardown
 - `jwt-inbound-auth` — an experiment in using the ServiceNow token as the AgentCore inbound JWT.

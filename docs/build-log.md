@@ -179,6 +179,41 @@ it. Every MCP client can talk to it, the auth layer is six lines, and the runtim
 dropped to two. The AgentCore deployment moved to `bedrock-agentcore` intact, and the failed
 experiment to `jwt-inbound-auth`.
 
+## 12. Onto Lambda, without touching `server.py`
+
+The plain HTTP server needed somewhere to run. The [Lambda Web Adapter](lambda.md) was chosen over a
+bare Lambda handler for one reason: the adapter proxies each invocation to a normal HTTP server on
+`127.0.0.1:8080`, so `server.py` ships unmodified and the deployment stays a packaging concern
+rather than a code concern. A handler would have meant a second entrypoint to keep in sync with the
+local one.
+
+Zip and the public adapter layer rather than a container and ECR, for the same reason of doing less:
+`uv pip install --python-platform x86_64-manylinux2014` cross-installs Linux wheels, so a deployable
+package builds on Windows with no Docker, no registry, and no ARM64 cross-build.
+
+Four things cost real time, all recorded with their symptoms in [AWS Lambda](lambda.md#the-traps):
+
+1. **A public function URL needs two resource-policy statements.** Since October 2025, `AuthType:
+   NONE` requires `lambda:InvokeFunction` with `--invoked-via-function-url` alongside
+   `lambda:InvokeFunctionUrl`. With only the latter, every request — a bare `GET /` included —
+   returns a bare `403` that names nothing.
+2. **A Windows-built zip is silently broken.** `run.sh` loses its executable bit and keeps CRLF;
+   both surface minutes later as an unexplained cold start, not as an upload error. Built with
+   Python's `zipfile` (which can set the mode) and `.gitattributes` pins `*.sh` to LF.
+3. **`response_stream` never terminates an empty body.** `notifications/initialized` answers `202`
+   with no content and the stream hangs open — curl sat 25 s for 0 bytes. BUFFERED costs nothing
+   here, because `stateless_http=True` closes the SSE stream as soon as the one reply is written.
+4. **Git Bash rewrote `/aws/lambda/...` into a Windows path.** The log-group delete failed
+   validation silently, so teardown reported success and left the log group behind.
+   `MSYS_NO_PATHCONV=1` at the top of both scripts, rather than patching the one call.
+
+**Measured and rejected: `--compile-bytecode`.** `/var/task` is read-only, so CPython recompiles the
+import graph on every cold container, and precompiling is a genuine 2.5x on `import fastmcp` in
+isolation. End to end it made cold start *slower* — 4.33/4.38/4.39 s without it against
+4.50/4.55/4.77 s with it, three trials each — because the package goes from 17.2 to 30.6 MB and the
+extra download and unzip more than eat the faster import. The microbenchmark and the thing you
+actually care about disagreed.
+
 ## What generalizes
 
 - **A reviewer who is not the author finds things the author cannot.** Both the header-precedence

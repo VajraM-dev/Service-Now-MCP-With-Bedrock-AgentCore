@@ -113,6 +113,10 @@ deployment decision, deliberately left outside the server. The general treatment
 happens when an inbound layer wants `Authorization` for itself — is in
 [Downstream credential passthrough](downstream-auth.md).
 
+This branch's own deploy takes the opposite option on purpose: the Lambda function URL is
+`AuthType: NONE`, public, with no gateway in front. The reasoning, and the CloudFront escape hatch,
+are in [AWS Lambda → Auth posture](lambda.md#auth-posture).
+
 !!! note "Worked example of the header collision"
     The `bedrock-agentcore` git branch deploys this server behind an inbound layer (AWS IAM SigV4)
     that occupies the `Authorization` header, forcing the downstream ServiceNow token onto a
