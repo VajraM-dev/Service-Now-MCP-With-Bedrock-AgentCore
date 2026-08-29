@@ -7,3 +7,4 @@ requirements.txt
 __pycache__/
 .agentcore-bin/
 site/
+.oidc-tmp/

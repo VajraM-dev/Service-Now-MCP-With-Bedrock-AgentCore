@@ -24,6 +24,23 @@ fi
 # direct_code_deploy installs from a requirements file, not pyproject.
 uv export --format requirements-txt --no-hashes --no-dev --no-emit-project -o requirements.txt
 
+# Two inbound auth modes. Default is IAM SigV4: callers sign with AWS credentials, so the
+# ServiceNow token needs its own header. Set JWT_DISCOVERY_URL to instead have AgentCore validate
+# the ServiceNow JWT itself -- then one Authorization header serves both layers, and any HTTP
+# client works without signing. See docs/inbound-auth.md.
+AUTH_ARGS=()
+if [[ -n "${JWT_DISCOVERY_URL:-}" ]]; then
+  : "${JWT_AUDIENCE:?set JWT_AUDIENCE to the ServiceNow OAuth Client ID, i.e. the aud claim}"
+  AUTH_ARGS=(
+    --authorizer-config "{\"customJWTAuthorizer\":{\"discoveryUrl\":\"$JWT_DISCOVERY_URL\",\"allowedAudience\":[\"$JWT_AUDIENCE\"]}}"
+    --request-header-allowlist "Authorization"
+  )
+  echo "Inbound auth: JWT (issuer discovery at $JWT_DISCOVERY_URL)"
+else
+  AUTH_ARGS=(--request-header-allowlist "X-Amzn-Bedrock-AgentCore-Runtime-Custom-ServiceNow-Token")
+  echo "Inbound auth: IAM SigV4"
+fi
+
 agentcore configure \
   --entrypoint server.py \
   --name "$AGENT_NAME" \
@@ -31,7 +48,7 @@ agentcore configure \
   --deployment-type direct_code_deploy \
   --runtime PYTHON_3_11 \
   --requirements-file requirements.txt \
-  --request-header-allowlist "X-Amzn-Bedrock-AgentCore-Runtime-Custom-ServiceNow-Token" \
+  "${AUTH_ARGS[@]}" \
   --disable-memory \
   --region "$REGION" \
   --non-interactive
