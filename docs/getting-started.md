@@ -22,6 +22,9 @@ build toolchain — the server is a plain HTTP process. Docker is optional.
 | `get_token.sh` | password-grant fallback for minting a token; often blocked by MFA |
 | `test_client.py` | end-to-end smoke test over streamable HTTP |
 | `test_server.py` | offline self-check — token extraction, path-traversal rejection, instance-URL normalisation |
+| `deploy-lambda.sh` | packages and deploys to AWS Lambda behind the Web Adapter; re-runnable |
+| `teardown-lambda.sh` | removes every resource the deploy made; `--dry-run` previews |
+| `lambda-run.sh` | the Lambda handler, shipped into the package as `run.sh` — not for running the server locally |
 | `Dockerfile` | `uv`-based image; installs from the lockfile, runs `server.py` on port 8000 |
 | `pyproject.toml` | two runtime deps (`fastmcp`, `httpx`); `mkdocs-material` in the `docs` group |
 | `mkdocs.yml` | this site — Material theme, nav, admonition/superfences extensions |

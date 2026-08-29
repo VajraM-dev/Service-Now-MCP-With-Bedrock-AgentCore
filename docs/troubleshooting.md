@@ -124,6 +124,10 @@ not an HTTP error status. `jq` on the raw body returns nothing; strip the `data:
 
 ## Deployment
 
-Nothing here — this branch is a plain HTTP server with no cloud coupling. AgentCore Runtime
-deployment issues (the zip shim, `PYTHONIOENCODING`, the header allowlist `ValidationException`,
-runtime name constraints, teardown) are documented on the `bedrock-agentcore` branch.
+Lambda deployment failures live in [AWS Lambda → The traps](lambda.md#the-traps), one home only.
+Look there for `403 AccessDeniedException` on a public function URL,
+`cannot execute: required file not found` from a Windows-built zip, a request that hangs on an
+empty `202`, and a log group that survives teardown.
+
+AgentCore Runtime issues (the zip shim, `PYTHONIOENCODING`, the header allowlist
+`ValidationException`, runtime name constraints) are documented on the `bedrock-agentcore` branch.

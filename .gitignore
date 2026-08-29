@@ -2,6 +2,8 @@
 .token
 .venv/
 requirements.txt
+.lambda-build/
+.lambda-build.zip
 .bedrock_agentcore.yaml
 .bedrock_agentcore/
 __pycache__/

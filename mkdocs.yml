@@ -24,6 +24,8 @@ nav:
       - Getting started: getting-started.md
       - Authentication: authentication.md
       - Troubleshooting: troubleshooting.md
+  - Deploying:
+      - AWS Lambda: lambda.md
   - Worked example - ServiceNow:
       - Instance setup: servicenow-setup.md
       - Tool reference: tools.md

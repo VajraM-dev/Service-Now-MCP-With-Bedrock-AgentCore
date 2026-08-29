@@ -28,6 +28,19 @@ docker build -t servicenow-mcp .
 docker run -p 8000:8000 -e SERVICENOW_INSTANCE_URL=https://dev12345.service-now.com servicenow-mcp
 ```
 
+### Deploy to AWS Lambda
+
+```bash
+SERVICENOW_INSTANCE_URL=https://dev12345.service-now.com ./deploy-lambda.sh
+./teardown-lambda.sh --dry-run   # preview
+./teardown-lambda.sh             # remove everything it made
+```
+
+Zip package, no Docker — the Lambda Web Adapter layer runs `server.py` unmodified behind a public
+function URL, same `/mcp` transport. `docs/lambda.md` covers the packaging, the auth posture, and
+the four traps (two-statement resource policy, Windows zip permissions, BUFFERED invoke mode, Git
+Bash mangling log group names on teardown).
+
 Call it with `Authorization: Bearer <servicenow-oauth-token>`:
 
 ```bash
@@ -56,6 +69,8 @@ design decisions, and a build log.
 ## Branches
 
 - `master` — this: a plain HTTP MCP server, no cloud coupling
+- `lambda-web-adapter` — AWS Lambda behind the Lambda Web Adapter, with a public function URL and
+  one-command teardown
 - `bedrock-agentcore` — a working deployment to AWS Bedrock AgentCore Runtime, with IAM SigV4
   inbound auth and one-command teardown
 - `jwt-inbound-auth` — an experiment in using the ServiceNow token as the AgentCore inbound JWT.

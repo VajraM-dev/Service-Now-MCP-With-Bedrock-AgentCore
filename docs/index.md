@@ -77,8 +77,9 @@ Two runtime dependencies. The server is a single file, roughly 130 lines.
 
 This is an ordinary HTTP service. Run the container anywhere that terminates TLS and routes `/mcp`.
 
-The `bedrock-agentcore` git branch holds a fully working deployment to AWS Bedrock AgentCore
-Runtime, including IAM SigV4 inbound auth and one-command teardown. It is preserved as a worked
+Two git branches hold fully working deployments: `lambda-web-adapter` puts it on AWS Lambda behind
+the Lambda Web Adapter with a public function URL, and `bedrock-agentcore` deploys to AWS Bedrock
+AgentCore Runtime, including IAM SigV4 inbound auth and one-command teardown. The latter is a worked
 example of a managed-runtime deployment — and of what happens when an inbound auth layer claims the
 `Authorization` header and the downstream token has to move elsewhere. That complexity is the reason
 it lives on a branch rather than here.
