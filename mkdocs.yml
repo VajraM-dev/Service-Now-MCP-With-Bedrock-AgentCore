@@ -24,6 +24,9 @@ nav:
       - Getting started: getting-started.md
       - Authentication: authentication.md
       - Troubleshooting: troubleshooting.md
+  - Deploying:
+      - Azure Functions: azure-functions.md
+      - Azure AI Foundry: azure-foundry.md
   - Worked example - ServiceNow:
       - Instance setup: servicenow-setup.md
       - Tool reference: tools.md

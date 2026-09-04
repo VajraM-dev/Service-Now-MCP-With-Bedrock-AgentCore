@@ -1,0 +1,2 @@
+# Shell scripts must stay LF: CRLF breaks /bin/sh under Git Bash.
+*.sh text eol=lf

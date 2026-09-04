@@ -28,6 +28,31 @@ docker build -t servicenow-mcp .
 docker run -p 8000:8000 -e SERVICENOW_INSTANCE_URL=https://dev12345.service-now.com servicenow-mcp
 ```
 
+### Deploy to Azure Functions
+
+```bash
+export AZURE_RESOURCE_GROUP=<an existing resource group>
+SERVICENOW_INSTANCE_URL=https://dev12345.service-now.com ./deploy-azure.sh
+./teardown-azure.sh --dry-run   # preview
+./teardown-azure.sh             # remove everything it made
+```
+
+Flex Consumption, remote build, no Docker — `function_app.py` hands `server.py`'s ASGI app to the
+Functions host, same `/mcp` transport. Written to be safe in a group that already holds someone
+else's live resources: it creates three tagged resources, both scripts refuse to touch anything they
+did not tag, and there is no `az group delete` in the teardown. `docs/azure-functions.md` covers the
+packaging, the auth posture, the three traps, and why lifespan and buffered SSE bodies are the two
+things that could have broken.
+
+### Connect it to Azure AI Foundry
+
+Foundry's MCP tool dialog has an **OAuth Identity Passthrough** mode that matches this server
+exactly: point Auth URL at `<instance>/oauth_auth.do` and Token/Refresh URL at
+`<instance>/oauth_token.do`, give it the `mcp-client` credentials, and Foundry runs the same browser
+consent flow `login.py` does, then sends the user's ServiceNow token on every call.
+`docs/azure-foundry.md` has the full field mapping — and the redirect URL you have to add to the
+ServiceNow OAuth record first.
+
 Call it with `Authorization: Bearer <servicenow-oauth-token>`:
 
 ```bash
@@ -41,7 +66,8 @@ The server itself only reads `SERVICENOW_INSTANCE_URL`.
 ## Test
 
 ```bash
-uv run test_server.py    # offline self-check: token extraction, path-traversal rejection
+uv run test_server.py                        # offline: token extraction, path-traversal rejection
+uv run --group azure test_function_app.py    # offline: MCP through the Azure ASGI shim
 ```
 
 ## Docs
@@ -55,7 +81,11 @@ design decisions, and a build log.
 
 ## Branches
 
-- `master` — this: a plain HTTP MCP server, no cloud coupling
+- `master` — a plain HTTP MCP server, no cloud coupling
+- `azure-functions` — this: Azure Functions on Flex Consumption, tag-guarded deploy and teardown
+  inside a shared resource group
+- `lambda-web-adapter` — AWS Lambda behind the Lambda Web Adapter, with a public function URL and
+  one-command teardown
 - `bedrock-agentcore` — a working deployment to AWS Bedrock AgentCore Runtime, with IAM SigV4
   inbound auth and one-command teardown
 - `jwt-inbound-auth` — an experiment in using the ServiceNow token as the AgentCore inbound JWT.

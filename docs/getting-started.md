@@ -22,8 +22,12 @@ build toolchain — the server is a plain HTTP process. Docker is optional.
 | `get_token.sh` | password-grant fallback for minting a token; often blocked by MFA |
 | `test_client.py` | end-to-end smoke test over streamable HTTP |
 | `test_server.py` | offline self-check — token extraction, path-traversal rejection, instance-URL normalisation |
+| `function_app.py` | Azure Functions entrypoint — hands `server.py`'s ASGI app to the Functions host |
+| `host.json` | Functions host config; clears `routePrefix` so the endpoint stays at `/mcp` |
+| `deploy-azure.sh` / `teardown-azure.sh` | create and remove the Azure deployment; both refuse resources they did not tag |
+| `test_function_app.py` | offline self-check — drives MCP through the Azure ASGI shim, no cloud needed |
 | `Dockerfile` | `uv`-based image; installs from the lockfile, runs `server.py` on port 8000 |
-| `pyproject.toml` | two runtime deps (`fastmcp`, `httpx`); `mkdocs-material` in the `docs` group |
+| `pyproject.toml` | two runtime deps (`fastmcp`, `httpx`); `mkdocs-material` in the `docs` group, `azure-functions` in `azure` |
 | `mkdocs.yml` | this site — Material theme, nav, admonition/superfences extensions |
 
 ## 1. Install

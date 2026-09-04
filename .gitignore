@@ -1,7 +1,9 @@
 .env
-.token
+.token*
 .venv/
 requirements.txt
+.azure-build/
+.azure-build.zip
 .bedrock_agentcore.yaml
 .bedrock_agentcore/
 __pycache__/

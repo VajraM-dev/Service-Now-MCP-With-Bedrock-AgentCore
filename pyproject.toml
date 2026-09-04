@@ -10,3 +10,6 @@ dependencies = [
 
 [dependency-groups]
 docs = ["mkdocs-material>=9.5"]
+# Only function_app.py imports this, and only on Azure. Keeping it out of the main dependencies
+# means `uv run server.py` and the Dockerfile stay free of anything cloud-specific.
+azure = ["azure-functions>=1.21"]
